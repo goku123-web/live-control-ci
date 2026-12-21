@@ -139,15 +139,12 @@ version bump, never as silent drift.
 
 ## 9. Known gaps / next steps
 
-- **No git repository yet** — `git describe` fails, so every .deb is
-  `1.0.0` and overwrites the previous file. `git init` + tags would give
-  meaningful, monotonic versions (build-deb.sh already handles it).
-- **CI** — once the repo is pushed, run `./build/build-deb-docker.sh`
-  in the runner on every tag and attach `dist/*.deb` + its sha256 to
-  the release. The wrapper is already CI-shaped: one command, exit code
-  tells the truth.
-- **Tarball storage** — `build/pylon/` (981 MB) does not belong in git.
-  Keep it on an internal share; pins.env's sha256 makes any copy
+- ~~No git repository yet~~ — done (2026-12-21): repo initialized, tag
+  `1.0.0` set. Tag with plain numbers (`git tag 1.2.0`) — `git describe`
+  feeds `build-deb.sh`'s version, a "v" prefix would leak into it.
+- ~~CI~~ — done, see §12.
+- **Tarball storage** — `build/pylon/` (981 MB) is git-ignored. Keep a
+  copy on an internal share; pins.env's sha256 makes any copy
   verifiable.
 
 ## 10. Bring-up log (2026-12-18) — how this flow was set up
@@ -281,3 +278,42 @@ can be identified later), and prints the final summary.
 | 3 — build inside | host machine cannot influence the result |
 | 4 — drift check | output provably matches the golden sample |
 | tail | every build is logged and identifiable |
+
+## 12. CI — GitHub Actions
+
+[`../.github/workflows/build-deb.yml`](../.github/workflows/build-deb.yml).
+Two lanes, split so the 981 MB pylon tarball never enters GitHub
+(git rejects files > 100 MB anyway):
+
+**Lane 1 — publish the builder image (once, and whenever pins.env
+changes; run locally):**
+
+```bash
+docker login ghcr.io        # PAT with write:packages
+./build/push-builder-image.sh ghcr.io/<owner>
+```
+
+Verifies the tarball against pins.env, builds the image (same
+checksum gates), pushes it as
+`ghcr.io/<owner>/live-control-deb-builder:u24.04-go…-pylon…`.
+Then on GitHub: link the package to the repo (package page →
+Package settings → Add repository) so the workflow's token may pull it.
+
+**Lane 2 — build the .deb (per release; GitHub's side):**
+
+push a tag (`git tag 1.2.0 && git push origin 1.2.0`) or use the
+workflow's manual Run button. The workflow pulls the pinned image,
+runs `./build/build-deb-docker.sh` in **registry mode** — the wrapper
+skips its tarball-check and image-build stages when `DEB_BUILDER_IMAGE`
+names a locally present image, since those ingredients were
+checksum-verified when the image was pushed — then the drift check
+(§6) runs as always, and the .deb + `deb-sha256s.txt` +
+`bundled-libs.txt` are attached to a GitHub Release.
+
+The drift baseline travels with the source, so CI enforces the same
+golden sample as local builds: a CI build cannot ship anything a local
+build wouldn't.
+
+**Changing pins:** edit `pins.env` → run Lane 1 (pushes the new image
+tag; the workflow resolves the tag from pins.env) → commit → tag →
+Lane 2 ships it.
