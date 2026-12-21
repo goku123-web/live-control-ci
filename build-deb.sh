@@ -227,7 +227,9 @@ find "$STAGE" -type f -exec chmod 644 {} +
 chmod 755 "$STAGE/DEBIAN/postinst" \
 	"$STAGE/usr/bin/live-control" \
 	"$STAGE/opt/live-control/live-control"
-dpkg-deb --root-owner-group -Zxz --build "$STAGE" "$OUT"
+# zstd, not xz: builds and unpacks several times faster at ~8% size
+# cost — the xz variant spent 30-60s of every CI run compressing.
+dpkg-deb --root-owner-group -Zzstd --build "$STAGE" "$OUT"
 
 say "done"
 ls -lh "$OUT"

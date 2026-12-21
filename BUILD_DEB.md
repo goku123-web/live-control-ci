@@ -12,7 +12,7 @@ not replaced by this one, both ship together). This doc explains
 An installable Debian package:
 
 ```
-live-control_<version>_amd64.deb   (~121 MB, xz-compressed)
+live-control_<version>_amd64.deb   (~130 MB, zstd-compressed)
 ```
 
 Installing it (`sudo apt install ./live-control_…_amd64.deb`) places:
@@ -38,7 +38,7 @@ upgradable, cleanly removable (`sudo apt remove live-control`).
 | Dependency safety | printed reminder only | **enforced**: `Depends: libc6 (>= …)` — apt refuses to install on too-old systems instead of letting the app crash |
 | Uninstall / upgrade | delete file | `apt remove` / `apt install` new version |
 | System integration | per-user desktop entry | system-wide menu entry, icon cache |
-| Size | ~148 MB (zstd squashfs) | ~121 MB (xz) |
+| Size | ~148 MB (zstd squashfs) | ~130 MB (zstd) |
 | Payload | **identical binary + identical library closure** | same |
 
 Both scripts share steps 4.1 + 4.2 (build + library closure) **by
@@ -93,7 +93,7 @@ build-deb.sh
 ├── [MODES] policy-normalize: 644 files / 755 dirs, exec bits only on
 │     binary + launcher + postinst   (stops umask leaking into the deb)
 │
-└── [BUILD] dpkg-deb --root-owner-group -Zxz → dist/live-control_…deb
+└── [BUILD] dpkg-deb --root-owner-group -Zzstd → dist/live-control_…deb
 ```
 
 ---
@@ -274,12 +274,12 @@ repos (or paranoid sysadmins) reject it.
 
 ---
 
-### [BUILD] `dpkg-deb --root-owner-group -Zxz --build`
+### [BUILD] `dpkg-deb --root-owner-group -Zzstd --build`
 
 | Flag | Why |
 |---|---|
 | `--root-owner-group` | records `root:root` ownership **without needing sudo or fakeroot** — a normal user can build the package |
-| `-Zxz` | xz compression — ~121 MB vs ~148 MB for the AppImage's zstd (trade: slower to build/extract) |
+| `-Zzstd` | zstd compression — several times faster to build and unpack than the old xz at ~8% size cost; dpkg ≥ 1.21 (Ubuntu 22.04+) builds and consumes it |
 | `--build` | packs `DEBIAN/` as the control archive + the rest as data, into one `.deb` (an `ar` archive — inspect with `ar t`) |
 
 **If skipped:** you have a staged tree, nothing installable.

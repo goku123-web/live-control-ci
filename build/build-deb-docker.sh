@@ -76,20 +76,33 @@ docker build \
 fi
 
 # --------------------------------------------------------------------------
-# 3 - run the unchanged build-deb.sh inside the image. Two named volumes
-# carry the Go build + module caches across runs (without them every
-# build re-downloads and re-compiles the world). The container runs as
-# root over a checkout owned by someone else (the laptop user, the CI
-# runner), so git would refuse to touch /work ("dubious ownership") —
-# the safe.directory line lets both `git describe` in build-deb.sh and
-# Go's VCS stamping run. The trailing chown hands dist/ back to the
-# invoking user.
+# 3 - run the unchanged build-deb.sh inside the image. Two volumes carry
+# the Go build + module caches across runs (without them every build
+# re-downloads and re-compiles the world): named volumes by default, or
+# host directories bind-mounted when GO_BUILD_CACHE_DIR /
+# GO_MOD_CACHE_DIR are set — the CI path, where named volumes start
+# empty on every ephemeral runner and the workflow keeps these warm
+# with actions/cache. The container runs as root over a checkout owned
+# by someone else (the laptop user, the CI runner), so git would refuse
+# to touch /work ("dubious ownership") — the safe.directory line lets
+# both `git describe` in build-deb.sh and Go's VCS stamping run. The
+# trailing chown hands dist/ back to the invoking user.
 # --------------------------------------------------------------------------
 say "build .deb inside the pinned image"
+# A leading ~ in the env values is expanded here — GitHub Actions
+# doesn't expand it when passing env through.
+GO_BUILD_CACHE="${GO_BUILD_CACHE_DIR:-}"
+GO_MOD_CACHE="${GO_MOD_CACHE_DIR:-}"
+GO_BUILD_CACHE="${GO_BUILD_CACHE/#\~/$HOME}"
+GO_MOD_CACHE="${GO_MOD_CACHE/#\~/$HOME}"
+if [ -n "$GO_BUILD_CACHE" ]; then mkdir -p "$GO_BUILD_CACHE"; fi
+if [ -n "$GO_MOD_CACHE" ]; then mkdir -p "$GO_MOD_CACHE"; fi
+GO_BUILD_CACHE="${GO_BUILD_CACHE:-live-control-go-build-cache}"
+GO_MOD_CACHE="${GO_MOD_CACHE:-live-control-go-mod-cache}"
 docker run --rm \
 	--volume "$REPO":/work \
-	--volume live-control-go-build-cache:/gc \
-	--volume live-control-go-mod-cache:/gm \
+	--volume "$GO_BUILD_CACHE":/gc \
+	--volume "$GO_MOD_CACHE":/gm \
 	--workdir /work \
 	--env GOCACHE=/gc \
 	--env GOMODCACHE=/gm \
