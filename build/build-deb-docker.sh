@@ -79,7 +79,11 @@ fi
 # 3 - run the unchanged build-deb.sh inside the image. Two named volumes
 # carry the Go build + module caches across runs (without them every
 # build re-downloads and re-compiles the world). The container runs as
-# root; the trailing chown hands dist/ back to the invoking user.
+# root over a checkout owned by someone else (the laptop user, the CI
+# runner), so git would refuse to touch /work ("dubious ownership") —
+# the safe.directory line lets both `git describe` in build-deb.sh and
+# Go's VCS stamping run. The trailing chown hands dist/ back to the
+# invoking user.
 # --------------------------------------------------------------------------
 say "build .deb inside the pinned image"
 docker run --rm \
@@ -91,7 +95,7 @@ docker run --rm \
 	--env GOMODCACHE=/gm \
 	--env DEB_MAINTAINER \
 	"$RUN_IMAGE" \
-	bash -c "bash build-deb.sh && chown -R $(id -u):$(id -g) dist"
+	bash -c "git config --global --add safe.directory /work && bash build-deb.sh && chown -R $(id -u):$(id -g) dist"
 
 # --------------------------------------------------------------------------
 # 4 - drift check: the bundled library set must match the recorded
