@@ -1,0 +1,16 @@
+# Build outputs (recreated by build-deb.sh / build-appImage.sh)
+dist/
+livecontrol
+
+# AppImage tooling + artifacts
+*.AppImage
+
+# The 981 MB pylon installer — too big for git (100 MB hard limit).
+# It lives here on build machines only; pins.env's sha256 makes any
+# copy verifiable. CI uses the prebuilt image instead (see
+# build/push-builder-image.sh).
+build/pylon/*.tar.gz
+
+# Editor/OS noise
+*.swp
+.DS_Store

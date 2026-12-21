@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>Micalys Live Control</title>
+
+    <link rel="stylesheet" href="css/style.css?v=17">
+</head>
+
+<body>
+
+    <!-- Top navigation — only shown inside the microscope app,
+         revealed after a successful login -->
+    <header id="topNav" class="top-nav hidden">
+
+        <div class="nav-left">
+            <div class="nav-logo">
+                <img src="images/logo512.png" alt="Micalys logo">
+            </div>
+
+            <div>
+                <h1 class="nav-title">Micalys Live Control</h1>
+            </div>
+        </div>
+
+        <!-- Session badges and controls; revealed after a successful
+             login. Latency is a placeholder until the backend
+             reports real round-trip times. -->
+        <div id="navSession" class="nav-session hidden">
+
+            <!-- Only visible while the WebRTC stream is connected -->
+            <span id="livePill" class="pill pill-live hidden">
+                <span class="pill-dot"></span>
+                LIVE
+            </span>
+
+            <span id="doctorEmail" class="doctor-email"></span>
+
+            <span class="pill pill-muted">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                Session <b id="sessionTimer">00:00</b>
+            </span>
+
+            <button id="disconnectBtn" class="disconnect-btn">
+                <!-- <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg> -->
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/></svg>
+                Disconnect
+            </button>
+
+        </div>
+
+    </header>
+
+
+    <!-- Login Popup -->
+    <div id="loginOverlay" class="login-overlay">
+
+        <div class="login-box">
+
+            <!-- Micalys logo, horizontally centered above the card -->
+            <div class="login-logo">
+                <img src="images/main_logo.png" alt="Micalys logo">
+            </div>
+
+            <div class="login-card">
+
+                <h2>Connect to Micalys Live Control</h2>
+
+                <form id="loginForm">
+
+                    <div class="form-group">
+                        <label for="email">Username</label>
+
+                        <div class="input-with-icon">
+                            <input
+                                type="text"
+                                id="email"
+                                placeholder="Enter username"
+                                autocomplete="email"
+                                required
+                            >
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="code">Access code </label>
+
+                        <!-- One digit per box; app.js joins them into the hidden #code field it submits -->
+                        <div class="otp-row" id="otpRow">
+                            <input type="text" class="otp-box" maxlength="1" inputmode="numeric" autocomplete="one-time-code" aria-label="Access code digit 1">
+                            <input type="text" class="otp-box" maxlength="1" inputmode="numeric" autocomplete="one-time-code" aria-label="Access code digit 2">
+                            <input type="text" class="otp-box" maxlength="1" inputmode="numeric" autocomplete="one-time-code" aria-label="Access code digit 3">
+                            <input type="text" class="otp-box" maxlength="1" inputmode="numeric" autocomplete="one-time-code" aria-label="Access code digit 4">
+                            <input type="text" class="otp-box" maxlength="1" inputmode="numeric" autocomplete="one-time-code" aria-label="Access code digit 5">
+                            <input type="text" class="otp-box" maxlength="1" inputmode="numeric" autocomplete="one-time-code" aria-label="Access code digit 6">
+                        </div>
+
+                        <input type="hidden" id="code">
+                    </div>
+
+                    <p class="login-hint">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                        Don't have a code? Ask the lab technician.
+                    </p>
+
+                    <button type="submit" class="connect-btn">
+                        Connect
+                    </button>
+
+                    <p id="loginError" class="login-error"></p>
+
+                </form>
+
+            </div>
+
+        </div>
+
+    </div>
+
+
+    <!-- Main Microscope Application -->
+    <div id="microscopeApp" class="app-container hidden">
+
+        <!-- Main Content -->
+        <main class="main-content">
+
+            <!-- Left: Live Stream. Overlays: magnification chip
+                 (digital zoom, no stage movement), scale bar and a
+                 transient toast for zoom notices. -->
+            <section class="stream-section">
+
+                <div class="video-container">
+
+                    <video
+                        id="video"
+                        autoplay
+                        playsinline
+                    ></video>
+
+                    <!-- Covers the video area from login until the
+                         first frame renders (see webrtc.js). -->
+                    <div id="streamLoader" class="stream-loader">
+                        <div class="stream-loader-spinner"></div>
+                        <div class="stream-loader-text">
+                            Loading live stream...
+                        </div>
+                    </div>
+
+                    <div id="videoToast" class="video-toast" hidden>
+                        Digital zoom — no stage movement
+                    </div>
+                </div>
+
+            </section>
+
+
+            <!-- Right: sidebar of stacked control cards -->
+            <section class="controls-section">
+
+                <!-- Shown while the technician holds control; the
+                     blurred overlay blocks the panel behind it -->
+                <div id="controlOverlay" class="control-overlay" hidden>
+                    <div class="control-overlay-icon">🔒</div>
+                    <div id="controlOverlayText" class="control-overlay-text">
+                        Control taken by technician
+                    </div>
+                </div>
+
+
+                <!-- Slide Map: overview image fetched from the
+                     instrument over the WebSocket (getImage).
+                     The small thumbnail beside it is a placeholder
+                     until the backend serves a live preview. -->
+                <div class="side-card">
+
+                    <div class="slide-map-layout">
+                        <div class="slide-map-frame">
+                            <div class="slide-map-canvas">
+                                <img
+                                    id="slideMapImage"
+                                    class="slide-map-img"
+                                    alt="Slide overview map"
+                                    hidden
+                                >
+                                <!-- Red box drawn over the image showing
+                                     where the stage currently sits -->
+                                <div
+                                    id="slideMapMarker"
+                                    class="slide-map-marker"
+                                    hidden
+                                ></div>
+                                <!-- Shown while there is no image; the
+                                     canvas reserves the strip the image
+                                     will occupy so the card keeps its
+                                     height -->
+                                <p id="slideMapEmpty" class="slide-map-empty">
+                                    No slide image yet — capture an overview
+                                </p>
+                            </div>
+                        </div>
+
+                    </div>
+
+                </div>
+
+
+                <!-- Tools: Capture and Switch cam run backend commands;
+                     Download saves the live frame with its scale bar
+                     as a local PNG (see app.js) -->
+                <div class="side-card">
+
+                    <div class="tools-row">
+
+                        <button
+                            type="button"
+                            class="tool-tile"
+                            data-command="capture-overview"
+                            title="Capture a fresh slide overview for the slide map"
+                        >
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+                            <span>Capture</span>
+                        </button>
+
+                        <button
+                            type="button"
+                            class="tool-tile"
+                            data-command="switch-camera"
+                            title="Switch between microscope and overview camera"
+                        >
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
+                            <span>Switch cam</span>
+                        </button>
+
+                        <button
+                            type="button"
+                            class="tool-tile"
+                            id="downloadFrameBtn"
+                            title="Download the current live frame as a PNG"
+                        >
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                            <span>Download</span>
+                        </button>
+
+                    </div>
+
+                </div>
+
+
+                <!-- Controls: autofocus triggers (coarse/fine sweep
+                     the stage with the camera feed — direct
+                     commands, no step), stage D-pad, Z moves and
+                     the step used by the move commands -->
+                <div class="side-card">
+
+                    <div class="focus-actions">
+                        <button
+                            type="button"
+                            class="focus-action-btn"
+                            data-command="coarse-focus"
+                        >
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/></svg>
+                            Coarse Focus
+                        </button>
+
+                        <button
+                            type="button"
+                            class="focus-action-btn"
+                            data-command="fine-focus"
+                        >
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/></svg>
+                            Fine Focus
+                        </button>
+                    </div>
+
+                    <div class="controls-layout">
+
+                        <div class="stage-block">
+
+                            <div class="stage-label">
+                                <h4>Stage</h4>
+                                <span>(X/Y)</span>
+                            </div>
+
+                            <!-- D-pad: horizontal arrows move X, vertical arrows move Y -->
+                            <div class="dpad">
+
+                                <button
+                                    class="dpad-btn dpad-up"
+                                    data-command="move-y"
+                                    data-direction="-1"
+                                    aria-label="Move stage up (Y -)"
+                                    title="Move stage up (Y −)"
+                                >
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"></polyline></svg>
+                                </button>
+
+                                <button
+                                    class="dpad-btn dpad-left"
+                                    data-command="move-x"
+                                    data-direction="-1"
+                                    aria-label="Move stage left (X −)"
+                                    title="Move stage left (X −)"
+                                >
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+                                </button>
+
+                                <button
+                                    class="dpad-btn dpad-home"
+                                    data-command="home"
+                                    aria-label="Home position"
+                                    title="Home position"
+                                >
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
+                                </button>
+
+                                <button
+                                    class="dpad-btn dpad-right"
+                                    data-command="move-x"
+                                    data-direction="1"
+                                    aria-label="Move stage right (X +)"
+                                    title="Move stage right (X +)"
+                                >
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                                </button>
+
+                                <button
+                                    class="dpad-btn dpad-down"
+                                    data-command="move-y"
+                                    data-direction="1"
+                                    aria-label="Move stage down (Y +)"
+                                    title="Move stage down (Y +)"
+                                >
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                                </button>
+
+                            </div>
+
+                        </div>
+
+                        <!-- Z axis: heading above the up/down button
+                             stack, laid out like the Fyne app -->
+                        <div class="z-block">
+
+                            <div class="stage-label">
+                                <h4>Lens</h4>
+                                <span>(Z-axis)</span>
+                            </div>
+
+                            <div class="z-stack">
+                                <button
+                                    type="button"
+                                    class="z-btn"
+                                    data-command="move-z"
+                                    data-direction="-1"
+                                    aria-label="Move Z up (Z −)"
+                                    title="Move Z up (Z −)"
+                                >
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"></polyline></svg>
+                                </button>
+
+                                <button
+                                    type="button"
+                                    class="z-btn"
+                                    data-command="move-z"
+                                    data-direction="1"
+                                    aria-label="Move Z down (Z +)"
+                                    title="Move Z down (Z +)"
+                                >
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                                </button>
+                            </div>
+
+                        </div>
+
+                    </div>
+
+                    <p id="controlStatus" class="control-status"></p>
+
+                </div>
+
+
+                <!-- Slide: one toggle button — request asks the lab
+                     over the WebSocket (opens a take-control modal
+                     on the Fyne side), revoke closes it again -->
+                <div class="side-card">
+
+                    <div class="slide-actions">
+
+                        <button
+                            type="button"
+                            class="request-btn"
+                            id="requestSlideBtn"
+                        >
+                            <span class="slide-btn-state" data-state="request">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+                                Request slide
+                            </span>
+                            <span class="slide-btn-state" data-state="revoke" hidden>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                                Revoke request
+                            </span>
+                        </button>
+
+                    </div>
+
+                    <!-- Movement step used by the stage/lens move
+                         commands above -->
+                    <div class="step-row">
+                        <label for="stepSize">Step</label>
+                        <input
+                            type="number"
+                            id="stepSize"
+                            value="10"
+                            min="0.1"
+                            step="0.1"
+                        >
+                        <span>units</span>
+                    </div>
+
+                </div>
+
+            </section>
+
+        </main>
+
+    </div>
+
+
+    <script src="js/webrtc.js?v=4"></script>
+    <script src="js/controls.js?v=4"></script>
+    <script src="js/app.js?v=4"></script>
+
+</body>
+</html>

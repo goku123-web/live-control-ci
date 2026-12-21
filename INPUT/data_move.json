@@ -1,0 +1,60 @@
+{
+  "task2":
+  {
+    	"brightness_value":120,
+    	"exposure_value":49,
+    	"white_balance":4000,
+    	"focus_value":382,
+    	
+      "camera 1: RPI camera":1,
+      "camera 2: USB camera 8mp":2,
+      "camera 3: USB camera 8mp with rotating nosepiece":3,
+      "camera 4: USB camera 12mp with rotating nosepiece":4,
+      "camera":4,
+      "frame_crop1":[247,963, 0,1920],
+      "frame_crop2":[392,1436, 164,3252],
+      "frame_crop3":[1060,2024, 204,3212],
+      "frame_crop4":[745, 1561, 697, 3210],
+      "image_resolution":[3840,2160],
+      "frame_count":5,
+      "gamma":1,
+      "enable_xyhome":1
+  },
+  
+  "LED":
+  {
+	"topled":[1,100],
+	"bottom_mainLED": [3, 100]
+  },
+
+"focus":
+{
+    "Z": 40500,
+    "lowerZ": 30500,
+    "note": "course-focus sweep window in motor steps (top Z, bottom lowerZ) - values from the micalys device config, calibrate per unit"
+},
+
+"pixel_stage_calibration":
+{
+    "note": "pixel-to-stage calibration for click-to-move on ws.jpg. Pixel arrays are raw ws.jpg pixel coordinates (same space the UI clicks arrive in). Calibrate per unit.",
+    "pixel_x": [490,1693,1695,540],
+    "pixel_y": [263,199,644,623],
+    "stage_x": [25232,101523,101881,27986],
+    "stage_y": [66222,62492,90710,89218]
+},
+
+"cam2":
+{
+  "mtx1": [[1.08470273e+04, 0.00000000e+00, 1.01585095e+03 ],[0.00000000e+00, 1.08283121e+04, 1.00949821e+03 ],[0.00000000e+00, 0.00000000e+00, 1.00000000e+00]],  
+  "mtx": [[9.07089460e+03, 0.00000000e+00, 8.20254549e+02], [0.00000000e+00, 8.50219096e+03, 4.77957200e+02], [0.00000000e+00, 0.00000000e+00, 1.00000000e+00]],
+  "dist1":[[1.03443364e+00,  7.41300282e+01,  6.03861264e-02,  3.75342296e-02,-1.89911173e+02]],
+  "dist":[[ 1.36042484e+00,  3.36564120e+01, -1.17938178e-02, -4.62644717e-02,   1.99465949e+00]]
+},
+
+
+"position":
+    {
+      "slideCentre": [60000,70440] ,
+      "cameraCentre_0": [77370,0,0]
+    }
+}
