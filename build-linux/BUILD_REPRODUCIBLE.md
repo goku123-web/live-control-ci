@@ -1,8 +1,8 @@
-# `build/build-deb-docker.sh` — reproducible .deb builds
+# `build-linux/build-deb-docker.sh` — reproducible .deb builds
 
 Companion of [`BUILD_DEB.md`](../BUILD_DEB.md) (which explains the package
 *contents*). Everything for the reproducible build lives in this folder,
-`build/`. This doc explains how the build is made **reproducible**: same
+`build-linux/`. This doc explains how the build is made **reproducible**: same
 .deb every time, regardless of which machine builds it — and what to do
 when Ubuntu releases change.
 
@@ -31,9 +31,9 @@ All variability is moved into one Docker image whose every ingredient is
 checksum-pinned in [`pins.env`](pins.env). The flow:
 
 ```
-build/pins.env ──────────────┐
-build/Dockerfile ────────────┼──> docker build ──> live-control-deb-builder:…
-build/pylon/*.tar.gz ────────┘    (every ingredient      │  ubuntu 24.04 @ digest
+build-linux/pins.env ──────────────┐
+build-linux/Dockerfile ────────────┼──> docker build ──> live-control-deb-builder:…
+build-linux/pylon/*.tar.gz ────────┘    (every ingredient      │  ubuntu 24.04 @ digest
                                   checksum-verified)     │  + go 1.26.4 @ sha256
                                                           │  + pylon 26.08.1 @ sha256
                                                           │  + apt universe of 24.04
@@ -41,7 +41,7 @@ build/pylon/*.tar.gz ────────┘    (every ingredient      │  
 source tree ──bind-mount──> docker run ──> ../build-deb.sh ──> dist/live-control_….deb
 (named volumes keep           (unchanged!)     │                     │
  go caches between runs)                      v                     v
-                                  build/baseline-libs.txt    dist/deb-sha256s.txt
+                                  build-linux/baseline-libs.txt    dist/deb-sha256s.txt
                                   (drift alarm)              (build log)
 ```
 
@@ -64,7 +64,7 @@ Recorded 2026-12-18, from the known-good Ubuntu 24.04 build:
 | Maintainer | GokulMedprime <gokul@medprimetech.com> | `DEB_MAINTAINER` |
 | Go module versions | per `go.sum` | committed with the source |
 
-## 4. Files (all in `build/`) — what each does and why it's needed
+## 4. Files (all in `build-linux/`) — what each does and why it's needed
 
 One rule governs everything: **versions may only be written in
 `pins.env`** — never in the scripts.
@@ -85,12 +85,12 @@ exactly the versions the pins define.
 ## 5. Using it
 
 One-time setup (already done): the pylon tarball matching `pins.env`
-sits in `build/pylon/`.
+sits in `build-linux/pylon/`.
 
 Everyday build — from the repo root:
 
 ```bash
-./build/build-deb-docker.sh
+./build-linux/build-deb-docker.sh
 ```
 
 That runs the four stages: verify pins → build image (cached no-op
@@ -100,7 +100,7 @@ sha256. The host needs nothing but Docker.
 ## 6. How drift is caught
 
 After every build the wrapper lists `dist/lib` (sonames = versions) and
-diffs it against `build/baseline-libs.txt`:
+diffs it against `build-linux/baseline-libs.txt`:
 
 - **match** → the bundled library set is byte-for-byte the recorded one;
 - **mismatch** → the build *fails* with a diff. Either it's drift
@@ -113,11 +113,11 @@ source and never delete it.
 
 ## 7. Changing a pin (e.g. pylon upgrade)
 
-1. Get the new artifact (e.g. new pylon tarball → `build/pylon/`).
-2. Edit `build/pins.env` — version, filename, sha256.
-3. `./build/build-deb-docker.sh` → image rebuilds, .deb builds, drift alarm fires.
+1. Get the new artifact (e.g. new pylon tarball → `build-linux/pylon/`).
+2. Edit `build-linux/pins.env` — version, filename, sha256.
+3. `./build-linux/build-deb-docker.sh` → image rebuilds, .deb builds, drift alarm fires.
 4. Test-install on a clean machine.
-5. Refresh `build/baseline-libs.txt` (command from the failure message).
+5. Refresh `build-linux/baseline-libs.txt` (command from the failure message).
 6. Commit pins.env + baseline together — one reviewable "version bump".
 
 ## 8. When Ubuntu changes
@@ -143,7 +143,7 @@ version bump, never as silent drift.
   `1.0.0` set. Tag with plain numbers (`git tag 1.2.0`) — `git describe`
   feeds `build-deb.sh`'s version, a "v" prefix would leak into it.
 - ~~CI~~ — done, see §12.
-- **Tarball storage** — `build/pylon/` (981 MB) is git-ignored. Keep a
+- **Tarball storage** — `build-linux/pylon/` (981 MB) is git-ignored. Keep a
   copy on an internal share; pins.env's sha256 makes any copy
   verifiable.
 
@@ -156,7 +156,7 @@ Kept as a record of what was done and what the first runs caught.
 1. Recorded the known-good baseline: Ubuntu 24.04 (by digest), Go
    1.26.4, pylon 26.08.1, OpenCV 4.6.0, glibc 2.39, maintainer.
 2. Collected the exact pylon installer actually used (981 MB, from
-   `~/Downloads`) into `build/pylon/`, with its sha256.
+   `~/Downloads`) into `build-linux/pylon/`, with its sha256.
 3. Wrote the Dockerfile and the wrapper script — `build-deb.sh` left
    untouched.
 4. First end-to-end run: three failures, each a hidden host dependency
@@ -191,7 +191,7 @@ when it fails. Line numbers refer to the script as of 2026-12-18.
   fails. Without it a broken step mid-script would continue and produce
   a "successfully" built bad package.
 - **Find the repo root** (`:13-16`) — one level up from the script
-  (it lives in `build/`), with the same workspace-root fallback as
+  (it lives in `build-linux/`), with the same workspace-root fallback as
   `build-deb.sh`. Everything later refers to `$REPO`, so the script
   works from any directory.
 - **Load the pins** (`:19-20`) — sources `pins.env`; all versions and
@@ -205,7 +205,7 @@ when it fails. Line numbers refer to the script as of 2026-12-18.
 
 ### Stage 1 — verify the pylon tarball (`:29-40`)
 
-Checks the tarball exists in `build/pylon/` and its sha256 matches
+Checks the tarball exists in `build-linux/pylon/` and its sha256 matches
 `pins.env` exactly — *before Docker even starts*, so a wrong tarball
 gives a clear two-line error instead of a confusing failure deep inside
 the image build. On failure: nothing is built.
@@ -215,7 +215,7 @@ the image build. On failure: nothing is built.
 `docker build` from `Dockerfile` with every pin passed as a build-arg.
 Two deliberate details:
 
-- the build context is only `build/pylon/`, not the repo — the
+- the build context is only `build-linux/pylon/`, not the repo — the
   multi-GB `dist/` never travels to the Docker daemon;
 - Docker caches every layer, so when neither pins.env nor the
   Dockerfile changed this stage is a sub-second no-op (why a warm
@@ -290,7 +290,7 @@ changes; run locally):**
 
 ```bash
 docker login ghcr.io        # PAT with write:packages
-./build/push-builder-image.sh ghcr.io/<owner>
+./build-linux/push-builder-image.sh ghcr.io/<owner>
 ```
 
 Verifies the tarball against pins.env, builds the image (same
@@ -303,7 +303,7 @@ Package settings → Add repository) so the workflow's token may pull it.
 
 push a tag (`git tag 1.2.0 && git push origin 1.2.0`) or use the
 workflow's manual Run button. The workflow pulls the pinned image,
-runs `./build/build-deb-docker.sh` in **registry mode** — the wrapper
+runs `./build-linux/build-deb-docker.sh` in **registry mode** — the wrapper
 skips its tarball-check and image-build stages when `DEB_BUILDER_IMAGE`
 names a locally present image, since those ingredients were
 checksum-verified when the image was pushed — then the drift check

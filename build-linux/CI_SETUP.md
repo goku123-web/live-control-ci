@@ -8,11 +8,11 @@ BUILD_REPRODUCIBLE.md §12 — this file is the hands-on companion.
 ## 1. The shape of it
 
 ```
-one-time (laptop, needs build/pylon tarball):     every CI run (GitHub):
+one-time (laptop, needs build-linux/pylon tarball):     every CI run (GitHub):
   pylon tarball (sha256-checked vs pins.env)        pull the pinned image
             │                                       ghcr.io/goku123-web/
             ▼                                       live-control-deb-builder:
-  ./build/push-builder-image.sh ghcr.io/<owner>     u24.04-go<go>-pylon<pylon>
+  ./build-linux/push-builder-image.sh ghcr.io/<owner>     u24.04-go<go>-pylon<pylon>
             │                                                 │
             ▼                                                 ▼
   pinned image in ghcr (private)  ──── same tag ────►  build-deb.sh in container
@@ -36,7 +36,7 @@ one-time (laptop, needs build/pylon tarball):     every CI run (GitHub):
 3. Pushed the builder image:
    ```bash
    docker login ghcr.io -u goku123-web          # password = the PAT
-   ./build/push-builder-image.sh ghcr.io/goku123-web
+   ./build-linux/push-builder-image.sh ghcr.io/goku123-web
    ```
    → `ghcr.io/goku123-web/live-control-deb-builder:u24.04-go1.26.4-pylon26.08.1`
 4. Wired the repo:
@@ -90,20 +90,20 @@ git tag 1.0.1 && git push origin 1.0.1                 # was created yet
 
 ## 4. Changing ingredients (rare)
 
-Any change to `build/pins.env` (pylon, Go, Ubuntu base) requires rebuilding
+Any change to `build-linux/pins.env` (pylon, Go, Ubuntu base) requires rebuilding
 and re-pushing the image **from a machine that has the tarball in
-`build/pylon/`**, then tagging a normal release — the workflow derives the
+`build-linux/pylon/`**, then tagging a normal release — the workflow derives the
 image tag from pins.env, so nothing else changes:
 
 ```bash
-edit build/pins.env
-./build/push-builder-image.sh ghcr.io/goku123-web
+edit build-linux/pins.env
+./build-linux/push-builder-image.sh ghcr.io/goku123-web
 git commit -am "pins: bump …" && git push origin main
 git tag 1.1.0 && git push origin 1.1.0
 ```
 
 If the bundled library set changed on purpose, refresh the drift baseline:
-`cp dist/bundled-libs.txt build/baseline-libs.txt` (see BUILD_REPRODUCIBLE.md §7).
+`cp dist/bundled-libs.txt build-linux/baseline-libs.txt` (see BUILD_REPRODUCIBLE.md §7).
 
 ## 5. Token hygiene
 

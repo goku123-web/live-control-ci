@@ -1,7 +1,7 @@
 # Build container for the live-control .deb — the pinned environment
 # that makes build-deb.sh reproducible. See BUILD_REPRODUCIBLE.md.
 #
-# Every version comes in as a build-arg from build/pins.env (passed by
+# Every version comes in as a build-arg from build-linux/pins.env (passed by
 # build-deb-docker.sh). Never hardcode a version here: pins.env is the
 # single source of truth, and each ingredient below is checksum-verified
 # so a corrupted or re-downloaded "current" artifact fails the image

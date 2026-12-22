@@ -1,7 +1,7 @@
-# CI for the reproducible .deb — see build/BUILD_REPRODUCIBLE.md §12.
+# CI for the reproducible .deb — see build-linux/BUILD_REPRODUCIBLE.md §12.
 #
 # Two lanes:
-#   setup (manual, local):  ./build/push-builder-image.sh ghcr.io/<owner>
+#   setup (manual, local):  ./build-linux/push-builder-image.sh ghcr.io/<owner>
 #     builds + pushes the checksum-verified builder image; the 981 MB
 #     pylon tarball never enters GitHub.
 #   this workflow (on tag push or manual run): pulls that pinned image,
@@ -38,10 +38,10 @@ jobs:
       - name: Resolve the pinned image name
         id: pins
         run: |
-          # shellcheck source=build/pins.env
-          . build/pins.env
+          # shellcheck source=build-linux/pins.env
+          . build-linux/pins.env
           owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
-          # Tag format must match build/build-deb-docker.sh / push-builder-image.sh
+          # Tag format must match build-linux/build-deb-docker.sh / push-builder-image.sh
           echo "image=${REGISTRY}/${owner}/live-control-deb-builder:u24.04-go${GO_VERSION}-pylon${PYLON_VERSION}" >> "$GITHUB_OUTPUT"
           echo "go=${GO_VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -72,7 +72,7 @@ jobs:
         run: docker pull '${{ steps.pins.outputs.image }}'
 
       - name: Build the .deb inside the pinned image
-        run: ./build/build-deb-docker.sh
+        run: ./build-linux/build-deb-docker.sh
         env:
           DEB_BUILDER_IMAGE: ${{ steps.pins.outputs.image }}
           GO_BUILD_CACHE_DIR: ~/.cache/live-control/go-build

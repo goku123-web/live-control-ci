@@ -1,26 +1,26 @@
 #!/usr/bin/env bash
 # Build the Micalys Live Control .deb reproducibly, inside the pinned
-# container from build/Dockerfile. Sibling of ../build-deb.sh: same
+# container from build-linux/Dockerfile. Sibling of ../build-deb.sh: same
 # payload build, but the environment (Ubuntu, apt's OpenCV/FFmpeg,
-# /opt/pylon, Go toolchain) comes from build/pins.env instead of
+# /opt/pylon, Go toolchain) comes from build-linux/pins.env instead of
 # whatever happens to be installed on this machine. See
 # BUILD_REPRODUCIBLE.md (in this folder) for the flow.
-# Usage: ./build/build-deb-docker.sh
+# Usage: ./build-linux/build-deb-docker.sh
 set -euo pipefail
 
-# This script lives in build/ — the repo root is one level up. Same
+# This script lives in build-linux/ — the repo root is one level up. Same
 # live-control/ fallback as build-deb.sh, for workspace-root clones.
 REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 if [ ! -f "$REPO/go.mod" ] && [ -f "$REPO/live-control/go.mod" ]; then
 	REPO="$REPO/live-control"
 fi
 
-# shellcheck source=build/pins.env
-. "$REPO/build/pins.env"
+# shellcheck source=build-linux/pins.env
+. "$REPO/build-linux/pins.env"
 export DEB_MAINTAINER
 
-PYLON_DIR="$REPO/build/pylon"
-BASELINE="$REPO/build/baseline-libs.txt"
+PYLON_DIR="$REPO/build-linux/pylon"
+BASELINE="$REPO/build-linux/baseline-libs.txt"
 IMAGE="live-control-deb-builder:u24.04-go${GO_VERSION}-pylon${PYLON_VERSION}"
 
 # Optional registry mode (the CI path, see .github/workflows/ and
@@ -39,7 +39,7 @@ if [ -n "$BUILDER_IMAGE" ]; then
 	docker image inspect "$BUILDER_IMAGE" >/dev/null 2>&1 || {
 		echo "FAIL: $BUILDER_IMAGE is not present locally." >&2
 		echo "       docker pull it first (see .github/workflows/build-deb.yml)," >&2
-		echo "       or unset DEB_BUILDER_IMAGE to build from build/pylon/." >&2
+		echo "       or unset DEB_BUILDER_IMAGE to build from build-linux/pylon/." >&2
 		exit 1
 	}
 	echo "    tarball check + image build skipped (prebuilt image)"
@@ -50,8 +50,8 @@ else
 say "pins: pylon ${PYLON_VERSION}, go ${GO_VERSION}, base ${UBUNTU_IMAGE%%@*}"
 if [ ! -f "$PYLON_DIR/$PYLON_TARBALL" ]; then
 	echo "FAIL: $PYLON_DIR/$PYLON_TARBALL not found." >&2
-	echo "       Put the exact installer recorded in build/pins.env there" >&2
-	echo "       (see third_party/pylon/README.md)." >&2
+	echo "       Put the exact installer recorded in build-linux/pins.env there" >&2
+	echo "       (see build-linux/pylon/README.md)." >&2
 	exit 1
 fi
 echo "$PYLON_SHA256  $PYLON_DIR/$PYLON_TARBALL" | sha256sum --check --quiet -
@@ -65,7 +65,7 @@ echo "    pylon tarball matches pins.env"
 # --------------------------------------------------------------------------
 say "docker image: $IMAGE"
 docker build \
-	--file "$REPO/build/Dockerfile" \
+	--file "$REPO/build-linux/Dockerfile" \
 	--build-arg UBUNTU_IMAGE="$UBUNTU_IMAGE" \
 	--build-arg GO_VERSION="$GO_VERSION" \
 	--build-arg GO_SHA256="$GO_SHA256" \
@@ -130,7 +130,7 @@ else
 		echo "FAIL: bundled library set drifted from the baseline:" >&2
 		echo "$DIFF" >&2
 		echo "" >&2
-		echo "If the change is intentional (you edited build/pins.env):" >&2
+		echo "If the change is intentional (you edited build-linux/pins.env):" >&2
 		echo "    cp $CURRENT $BASELINE" >&2
 		echo "If not: something changed under you — rebuild the image" >&2
 		echo "    and compare versions before shipping this .deb." >&2
