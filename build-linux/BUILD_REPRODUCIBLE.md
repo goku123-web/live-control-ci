@@ -290,7 +290,7 @@ The one thing CI cannot fetch itself is the 981 MB pylon tarball
 (account-gated at Basler, git rejects > 100 MB anyway): it enters
 GitHub **exactly once**, as an asset on the private
 **`ingredients`** release (browser upload — right-click the tarball
-on the laptop → GitHub → Releases → tag `ingredients` → attach →
+on the laptop → GitHub → Releases → tag `pylon-windows` → attach →
 Publish).
 
 Every run then:

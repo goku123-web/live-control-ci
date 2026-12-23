@@ -14,10 +14,10 @@ ONE human act (browser, once):                     EVERY CI RUN (GitHub windows-
   zip C:\pylonSDK (right-click ->                     ├─ MSYS2 ucrt64 + cmake/ninja   (setup-msys2)
   compress) -> GitHub Releases ->                     ├─ Go 1.26.4                    (sha-pinned zip)
   tag "ingredients" -> upload                        ├─ pylonSDK.zip                 (downloaded from the
-  pylonSDK.zip -> Publish. Done.                     │                                "ingredients" release,
+  pylonSDK.zip -> Publish. Done.                     │                                "pylon-windows" release,
         │                                            │                                sha-verified, extracted
         ▼                                            │                                to C:\pylonSDK + compat libs)
-  the private "ingredients" release                  ├─ OpenCV 4.6.0                 (built from sha-pinned
+  the private "pylon-windows" release                  ├─ OpenCV 4.6.0                 (built from sha-pinned
   (repo is private -> assets                         │                                sources; 30-60 min once,
    are private)                                      │                                then actions/cache)
                                                     ├─ go build + DLL bundling      (build-windows.ps1, unchanged)
@@ -104,7 +104,7 @@ identity: never change it. Building it locally works with any Inno 6+:
 
 ## 6. Open items after bring-up
 
-- [ ] `ingredients` release created with `pylonSDK.zip` (private repo)
+- [ ] `pylon-windows` release created with `pylonSDK.zip` (private repo)
 - [ ] First workflow_dispatch run green (records sha, builds OpenCV,
       produces exe + zip artifacts)
 - [ ] `baseline-dlls.txt` committed

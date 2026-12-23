@@ -10,8 +10,8 @@ BUILD_REPRODUCIBLE.md §12 — this file is the hands-on companion.
 ```
 ONE human act (browser, once):                     EVERY CI RUN (GitHub ubuntu-latest):
   laptop: build-linux/pylon/                          ├─ download pylon tarball from the
-  └─ upload tarball to the private                        private "ingredients" release
-     release tagged "ingredients"                       │  + sha256 check vs pins.env
+  └─ upload tarball to the private                        private "pylon-linux" release
+     release tagged "pylon-linux"                       │  + sha256 check vs pins.env
         (repo is private → asset                         ▼
          is private)                                  ├─ build the pinned image ON the
                                                        │  runner (same Dockerfile + gates,
@@ -101,7 +101,7 @@ git tag 1.0.1 && git push origin 1.0.1                 # was created yet
 Any change to `build-linux/pins.env` (pylon, Go, Ubuntu base) is now a
 pure git operation — commit the new pins, push a tag; the next CI run
 builds the new image itself. For a **new pylon tarball**, also upload
-the new file to the `ingredients` release (the sha256 in pins.env is
+the new file to the `pylon-linux` release (the sha256 in pins.env is
 what CI verifies against). If the bundled library set changed on
 purpose, refresh the drift baseline:
 `cp dist/bundled-libs.txt build-linux/baseline-libs.txt` (see
@@ -127,7 +127,7 @@ required the laptop to hold the tarball in `build-linux/pylon/` and a
 - [x] First fully green run + Release `1.0.0` verified
       (2026-12-21: run succeeded; release carries live-control_1.0.0_amd64.deb,
       deb-sha256s.txt, bundled-libs.txt)
-- [ ] `ingredients` release created with the pylon tarball uploaded
+- [ ] `pylon-linux` release created with the pylon tarball uploaded
       (needed by the 2026-12-22 self-contained workflow — 981 MB,
       fits GitHub's 2 GiB per-asset limit)
 - [ ] First green run of the self-contained workflow (workflow_dispatch)

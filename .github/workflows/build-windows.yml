@@ -6,7 +6,7 @@
 #   Go            <- sha-pinned zip     (go.dev)
 #   OpenCV 4.6.0  <- built in CI        (sha-pinned sources; cached after
 #                                        the first 30-60 min build)
-#   pylon SDK     <- the private "ingredients" release (pylonSDK.zip,
+#   pylon SDK     <- the private pylon-windows release (pylonSDK.zip,
 #                    uploaded once via browser; sha-recorded on the
 #                    first run, verified on every run)
 # then: build-windows.ps1 -> Inno Setup .exe -> DLL drift check ->
@@ -26,7 +26,7 @@ permissions:
   contents: write   # release upload + the one-time pins-win.env commit
 
 env:
-  INGREDIENTS_RELEASE: ingredients
+  INGREDIENTS_RELEASE: pylon-windows
 
 jobs:
   build:

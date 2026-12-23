@@ -3,7 +3,7 @@
 # Fully self-contained: EVERYTHING from start to end runs here. No
 # prepared machine, no pre-pushed builder image, no ghcr package. The
 # pylon tarball (account-gated at Basler, 981 MB) enters GitHub exactly
-# once — as an asset on the private "ingredients" release. Each run:
+# once — as an asset on the private pylon-linux release. Each run:
 # downloads it, checks the sha256 against build-linux/pins.env, builds
 # the pinned Docker image right here (layers cached via the GitHub
 # Actions cache), and runs the unchanged build-linux/build-deb-docker.sh
@@ -23,7 +23,7 @@ permissions:
   contents: write   # create the Release + download the ingredients asset
 
 env:
-  INGREDIENTS_RELEASE: ingredients
+  INGREDIENTS_RELEASE: pylon-linux
 
 jobs:
   build:
