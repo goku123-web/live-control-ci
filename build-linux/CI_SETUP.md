@@ -127,8 +127,9 @@ required the laptop to hold the tarball in `build-linux/pylon/` and a
 - [x] First fully green run + Release `1.0.0` verified
       (2026-12-21: run succeeded; release carries live-control_1.0.0_amd64.deb,
       deb-sha256s.txt, bundled-libs.txt)
-- [ ] `pylon-linux` release created with the pylon tarball uploaded
-      (needed by the 2026-12-22 self-contained workflow — 981 MB,
-      fits GitHub's 2 GiB per-asset limit)
-- [ ] First green run of the self-contained workflow (workflow_dispatch)
+- [x] `pylon-linux` release created with the pylon tarball uploaded
+      (2026-12-23: asset digest verified byte-identical to pins.env)
+- [x] First green run of the self-contained workflow (workflow_dispatch)
+      (2026-12-23: run 51268354111 — tarball 26s, image build 186s,
+      .deb build + drift check 197s, total ~7 min cold)
 - [ ] PAT used during bring-up revoked and replaced

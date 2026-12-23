@@ -7,9 +7,11 @@ livecontrol
 
 # The 981 MB pylon installer — too big for git (100 MB hard limit).
 # It lives here on build machines only; pins.env's sha256 makes any
-# copy verifiable. CI uses the prebuilt image instead (see
-# build-linux/push-builder-image.sh).
+# copy verifiable. CI downloads it from the pylon-linux release
+# (see .github/workflows/build-deb.yml). The extracted folder is
+# ignored too — untarring the installer here must never reach git.
 build-linux/pylon/*.tar.gz
+build-linux/pylon/pylon-*_linux-x86_64_debs/
 
 # Editor/OS noise
 *.swp
