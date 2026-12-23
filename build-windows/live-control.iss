@@ -1,7 +1,7 @@
 ; live-control.iss — Inno Setup script: compiles the portable folder
 ; that build-windows.ps1 produces (dist\Micalys-LiveControl-win64) into
 ; dist\Micalys-LiveControl-Setup-<version>.exe. CI runs this with the
-; pinned Inno Setup from pins-win.env; locally it works with any Inno 6+:
+; Inno Setup preinstalled on the CI runner; locally it works with any Inno 6+:
 ;
 ;   ISCC.exe /DAppVersion=1.1.0 build-windows\live-control.iss
 ;

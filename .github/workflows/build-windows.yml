@@ -1,20 +1,17 @@
-# Windows CI — twin of build-deb.yml, fully self-contained: EVERYTHING
+# Windows CI — twin of build-deb.yml, fully self-contained: everything
 # from start to end runs here. No prepared build machine, no Docker,
-# no oras, nothing installed on any Windows PC. The runner assembles
-# the whole toolchain every run:
-#   MSYS2 ucrt64  <- setup-msys2        (package list pinned in pins-win.env)
-#   Go            <- sha-pinned zip     (go.dev)
-#   OpenCV 4.6.0  <- built in CI        (sha-pinned sources; cached after
-#                                        the first 30-60 min build)
-#   pylon SDK     <- the private pylon-windows release (the official
-#                    installer .exe, uploaded once via browser; CI
-#                    unpacks it WITHOUT running it — Burn /extract + msiexec
-#                    administrative install — and caches the tree)
+# no oras, nothing installed on any Windows PC beyond the runner image.
+#   Go + Inno Setup <- preinstalled on windows-2022 (no install steps)
+#   MSYS2 ucrt64    <- setup-msys2      (package list in pins-win.env)
+#   OpenCV 4.6.0    <- built in CI      (sha-pinned sources; cached)
+#   pylon SDK       <- private pylon-windows release (installer .exe
+#                      unpacked without running it, cached; MinGW import
+#                      libs generated from its runtime DLLs)
 # then: build-windows.ps1 -> Inno Setup .exe -> DLL drift check ->
 # same Release as the .deb.
 #
 # Don't use windows-latest: the runner's preinstalled software is part
-# of the reproducible environment — keep it pinned, like everything else.
+# of the environment — keep the image pinned.
 
 name: build-windows
 
@@ -47,9 +44,12 @@ jobs:
               $pins[$Matches[1]] = $Matches[2]
             }
           }
-          "go=$($pins['GO_VERSION'])" >> $env:GITHUB_OUTPUT
+          $goVer = (& go version) -replace '^go version go(\S+).*', '$1'
+          if ($LASTEXITCODE -ne 0 -or -not $goVer) { Write-Host 'FAIL: Go not found on PATH'; exit 1 }
+          "go=$goVer" >> $env:GITHUB_OUTPUT
           "opencvcache=$($pins['OPENCV_CACHE_KEY'])" >> $env:GITHUB_OUTPUT
           "pylonsha=$($pins['PYLONINSTALLER_SHA256'])" >> $env:GITHUB_OUTPUT
+          "msys2packages=$($pins['MSYS2_PACKAGES'])" >> $env:GITHUB_OUTPUT
 
       - name: Restore the Go caches
         uses: actions/cache/restore@v4
@@ -67,33 +67,7 @@ jobs:
           msystem: UCRT64
           update: false
           release: false
-          install: >-
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-ffmpeg
-            mingw-w64-ucrt-x86_64-x264
-            mingw-w64-ucrt-x86_64-cmake
-            mingw-w64-ucrt-x86_64-ninja
-            mingw-w64-ucrt-x86_64-tools-git
-
-      - name: Install the pinned Go toolchain
-        shell: pwsh
-        run: |
-          $pins = @{}
-          Get-Content build-windows/pins-win.env | ForEach-Object {
-            if ($_ -notmatch '^\s*#' -and $_ -match '^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$') {
-              $pins[$Matches[1]] = $Matches[2]
-            }
-          }
-          $zip = "$env:TEMP\go.zip"
-          Invoke-WebRequest -Uri "https://dl.google.com/go/go$($pins['GO_VERSION']).windows-amd64.zip" -OutFile $zip -UseBasicParsing
-          $sha = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-          if ($sha -ne $pins['GO_SHA256'].ToLower()) {
-            Write-Host "go.zip sha256 mismatch: $sha (expected $($pins['GO_SHA256']))"; exit 1
-          }
-          if (Test-Path C:\go) { Remove-Item C:\go -Recurse -Force }
-          Expand-Archive -Path $zip -DestinationPath C:\ -Force
-          C:\go\bin\go.exe version
+          install: ${{ steps.pins.outputs.msys2packages }}
 
       - name: Restore the unpacked pylon SDK
         # Keyed on the installer's recorded sha — the unpack below runs
@@ -238,221 +212,110 @@ jobs:
           if (-not (Get-ChildItem 'C:\pylonSDK' -Recurse -Filter 'PylonC.H' | Where-Object { $_.FullName -match 'pylonc' })) {
             Write-Host 'FAIL: PylonC.h not found under C:\pylonSDK after unpack'; exit 1
           }
-          # Derive the unversioned import libs the link needs
-          # (SETUP_WINDOWS.md §4 + build-windows.ps1's -l flags):
-          # pylonc, pylonbase, pylonutility. Written to BOTH link paths:
-          # C:\opencv\pylon-compat (the CGO_LDFLAGS -L) and
-          # C:\pylonSDK\Development\Lib\x64 (the #cgo directives' -L).
+          # Derive the unversioned MinGW import libs the link needs:
+          # pylonc, pylonbase, pylonutility -> BOTH C:\opencv\pylon-compat
+          # (CGO_LDFLAGS -L) and C:\pylonSDK\Development\Lib\x64 (#cgo -L).
           #
-          # The Basler libs ship as MSVC-format .lib files. The ucrt64
-          # (MinGW) linker rejects them as "incompatible"/"file format not
-          # recognized" (see CI link failure). Generate MinGW import
-          # libraries from the RUNTIME DLLs instead. We try gendef first
-          # (produces a correct .def), then fall back to parsing exports
-          # from objdump -p and feeding them to dlltool. Both tools ship
-          # with the ucrt64 toolchain (gendef via mingw-w64-ucrt-x86_64-tools-git).
-          $dlltool = 'C:\msys64\ucrt64\bin\dlltool.exe'
-          $objdump = 'C:\msys64\ucrt64\bin\objdump.exe'
-          $gendef  = 'C:\msys64\ucrt64\bin\gendef.exe'
-          if (-not (Test-Path $dlltool)) { $dlltool = (Get-Command dlltool.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
-          if (-not (Test-Path $objdump)) { $objdump = (Get-Command objdump.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
-          if (-not (Test-Path $gendef))  { $gendef  = (Get-Command gendef.exe  -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
+          # Basler ships MSVC .lib files, which ucrt64 ld rejects as
+          # "skipping incompatible" / "file format not recognized". Build
+          # MinGW import libraries from the unpacked runtime DLLs instead:
+          # gendef (or objdump export parsing) -> dlltool, then verify with nm.
+          function Resolve-Tool([string]$name) {
+            $p = Join-Path 'C:\msys64\ucrt64\bin' ($name + '.exe')
+            if (Test-Path $p) { return $p }
+            return (Get-Command ($name + '.exe') -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          }
+          $dlltool = Resolve-Tool dlltool
+          $gendef  = Resolve-Tool gendef
+          $objdump = Resolve-Tool objdump
+          $nm      = Resolve-Tool nm
+          function New-DefForDll([string]$dllPath, [string]$defPath, [string[]]$required) {
+            Remove-Item $defPath -Force -ErrorAction SilentlyContinue
+            $dllName = (Get-Item $dllPath).Name
+            if ($gendef -and (Test-Path $gendef)) {
+              Push-Location $env:TEMP
+              & $gendef $dllPath 2>$null
+              $global:LASTEXITCODE = 0
+              Pop-Location
+              $gen = Join-Path $env:TEMP ((Get-Item $dllPath).BaseName + '.def')
+              if ((Test-Path $gen) -and ((Get-Item $gen).Length -gt 0)) { Copy-Item $gen $defPath -Force }
+            }
+            if ((-not (Test-Path $defPath)) -or ((Get-Item $defPath).Length -eq 0)) {
+              if ($gendef -and (Test-Path $gendef)) {
+                & $gendef -o $defPath $dllPath 2>$null | Out-Null
+                $global:LASTEXITCODE = 0
+              }
+            }
+            if ((-not (Test-Path $defPath)) -or ((Get-Item $defPath).Length -eq 0)) {
+              if (-not $objdump -or -not (Test-Path $objdump)) { return $false }
+              $exports = @(); $inTable = $false
+              & $objdump -p $dllPath | ForEach-Object {
+                if ($_ -match 'Ordinal/Name Pointer' -or $_ -match 'ordinal\s+hint\s+RVA\s+name') { $inTable = $true; return }
+                if ($inTable) {
+                  if ($_ -match '^\s*\[\s*\d+\]\s+(\S+)') { $exports += $Matches[1]; return }
+                  if ($_ -match '^\s*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)\s*$') { $exports += $Matches[1]; return }
+                  if ($_.Trim() -eq '' -and $exports.Count -gt 0) { $inTable = $false }
+                }
+              }
+              $exports = @($exports | Where-Object { $_ -match '^[A-Za-z_?][A-Za-z0-9_?@$.]*$' } | Select-Object -Unique)
+              if ($exports.Count -gt 0) {
+                @("LIBRARY $dllName", 'EXPORTS') + $exports | Set-Content -Path $defPath -Encoding ascii
+                Write-Host "objdump parsed $($exports.Count) exports for $dllName"
+              }
+            }
+            if (-not (Test-Path $defPath) -or ((Get-Item $defPath).Length -eq 0)) { return $false }
+            foreach ($sym in $required) {
+              if (-not (Select-String -Path $defPath -Pattern ('(^|\s)' + [regex]::Escape($sym) + '(\s|$)') -Quiet)) { return $false }
+            }
+            return $true
+          }
           New-Item -ItemType Directory -Force -Path 'C:\opencv\pylon-compat', 'C:\pylonSDK\Development\Lib\x64' | Out-Null
           $allDlls = @(Get-ChildItem C:\pylonSDK -Recurse -Filter *.dll -ErrorAction SilentlyContinue)
-          $allLibs = @(Get-ChildItem C:\pylonSDK -Recurse -Filter *.lib -ErrorAction SilentlyContinue)
-          Write-Host "DLLs found in the SDK tree: $($allDlls.Count) | import libs: $($allLibs.Count)"
-          $allLibs | Select-Object -First 25 | ForEach-Object { Write-Host "  lib: $($_.Name)" }
+          Write-Host "DLLs found in the SDK tree: $($allDlls.Count)"
           $allDlls | Where-Object { $_.Name -match '(?i)^(PylonC|PylonBase|PylonUtility)' } | ForEach-Object { Write-Host "  dll: $($_.Name)" }
-          # Sanity symbols that MUST appear in the generated import lib (guards
-          # against picking the wrong DLL / parsing no real exports).
-          $mustExport = @{
-            'PylonC'       = @('PylonInitialize', 'PylonCreateDeviceByIndex')
-            'PylonBase'    = @()
-            'PylonUtility' = @()
-          }
-          foreach ($pair in @(@('PylonC', 'pylonc'), @('PylonBase', 'pylonbase'), @('PylonUtility', 'pylonutility'))) {
-            # Pick the best matching DLL: prefer Runtime\x64, then the
-            # shortest/base name (avoids oddly-named side DLLs), but keep
-            # only names that start with the wanted prefix.
-            $cands = @($allDlls | Where-Object { $_.Name -imatch ('^' + $pair[0]) } | Sort-Object @{Expression={ if ($_.FullName -match '\\Runtime\\x64\\') { 0 } elseif ($_.FullName -match '\\Runtime\\') { 1 } else { 2 } }}, @{Expression={ $_.Name.Length }})
-            $dll = $cands | Select-Object -First 1
-            $outName = "$($pair[1]).lib"
+          $specs = @(
+            @{ Prefix='PylonC';       Out='pylonc.lib';       Required=@('PylonInitialize','PylonCreateDeviceByIndex') }
+            @{ Prefix='PylonBase';    Out='pylonbase.lib';    Required=@() }
+            @{ Prefix='PylonUtility'; Out='pylonutility.lib'; Required=@() }
+          )
+          foreach ($spec in $specs) {
+            $outA = Join-Path 'C:\opencv\pylon-compat' $spec.Out
+            $outB = Join-Path 'C:\pylonSDK\Development\Lib\x64' $spec.Out
+            $cands = @($allDlls | Where-Object { $_.Name -imatch ('^' + $spec.Prefix) } |
+              Sort-Object @{Expression={ if ($_.FullName -match '\\Runtime\\x64\\') { 0 } elseif ($_.FullName -match '\\Runtime\\') { 1 } else { 2 } }},
+                          @{Expression={ $_.Name.Length }})
             $made = $false
-            if (-not $dll) {
-              Write-Host "FAIL: no DLL matching ^$($pair[0]) in the SDK tree -- cannot generate a MinGW import lib."
-              exit 1
-            }
-            Write-Host "selected DLL for $($pair[0]): $($dll.FullName)"
-            $def = Join-Path $env:TEMP ($pair[1] + '.def')
-
-            # Strategy 1: gendef (most reliable; understands 64-bit PE exports).
-            if (-not $made -and $gendef -and (Test-Path $gendef)) {
-              Remove-Item $def -Force -ErrorAction SilentlyContinue
-              Push-Location $env:TEMP
-              & $gendef $dll.FullName 2>$null
-              $gendefExit = $LASTEXITCODE
-              Pop-Location
+            foreach ($dll in $cands) {
+              $def = Join-Path $env:TEMP ($spec.Out.Replace('.lib', '.def'))
+              if (-not (New-DefForDll $dll.FullName $def $spec.Required)) { continue }
+              & $dlltool -m i386:x86-64 -d $def -l $outA -D $dll.Name
               $global:LASTEXITCODE = 0
-              $generated = Join-Path $env:TEMP ($dll.BaseName + '.def')
-              if (-not (Test-Path $generated) -or ((Get-Item $generated).Length -eq 0)) {
-                # Some gendef builds support -o <outfile>
-                & $gendef -o $def $dll.FullName 2>$null
-                $global:LASTEXITCODE = 0
-                if ((Test-Path $def) -and ((Get-Item $def).Length -gt 0)) { $generated = $def }
-              }
-              if ((Test-Path $generated) -and ((Get-Item $generated).Length -gt 0)) {
-                Copy-Item $generated $def -Force
-              }
-              if ((Test-Path $def) -and ((Get-Item $def).Length -gt 0)) {
-                $n = (Get-Content $def | Where-Object { $_ -match '^\s+\S' -and $_ -notmatch '^(LIBRARY|EXPORTS|;)' }).Count
-                Write-Host "gendef produced def for $($dll.Name) ($n export lines, exit=$gendefExit)"
-                if ($n -le 0) { Remove-Item $def -Force -ErrorAction SilentlyContinue }
-              } else {
-                Remove-Item $def -Force -ErrorAction SilentlyContinue
-              }
-            }
-
-            # Strategy 2: objdump -p export table parsing (two common formats).
-            if ((-not (Test-Path $def)) -or ((Get-Item $def).Length -eq 0)) {
-              if ($objdump -and (Test-Path $objdump)) {
-                $exports = @()
-                $inTable = $false
-                & $objdump -p $dll.FullName | ForEach-Object {
-                  $line = $_
-                  if ($line -match 'Ordinal/Name Pointer' -or $line -match 'ordinal\s+hint\s+RVA\s+name') { $inTable = $true; return }
-                  if ($inTable) {
-                    # format A: [   0] ExportName
-                    if ($line -match '^\s*\[\s*\d+\]\s+(\S+)') { $exports += $Matches[1]; return }
-                    # format B:   1    0 00001000 ExportName
-                    if ($line -match '^\s*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)\s*$') { $exports += $Matches[1]; return }
-                    # end of table
-                    if ($line.Trim() -eq '' -and $exports.Count -gt 0) { $inTable = $false }
-                  }
+              if (Test-Path $outA) {
+                $nmOk = $true
+                if ($spec.Required.Count -gt 0 -and $nm -and (Test-Path $nm)) {
+                  $nmOut = & $nm $outA 2>$null | Out-String
+                  foreach ($sym in $spec.Required) { if ($nmOut -notmatch [regex]::Escape($sym)) { $nmOk = $false } }
                 }
-                $exports = @($exports | Where-Object { $_ -and $_ -match '^[A-Za-z_?][A-Za-z0-9_?@$.]*$' } | Select-Object -Unique)
-                if ($exports.Count -gt 0) {
-                  @("LIBRARY $($dll.Name)", 'EXPORTS') + $exports | Set-Content -Path $def -Encoding ascii
-                  Write-Host "objdump parsed $($exports.Count) exports for $($dll.Name)"
+                if ($nmOk) {
+                  Copy-Item $outA $outB -Force
+                  Write-Host "generated $($spec.Out) (MinGW) <- $($dll.Name)"
+                  $made = $true
                 } else {
-                  Write-Host "WARN: no exports parsed from $($dll.Name) via objdump"
+                  Write-Host "WARN: generated $($spec.Out) from $($dll.Name) missing required symbols; trying next DLL"
+                  Remove-Item $outA -Force -ErrorAction SilentlyContinue
                 }
-              } else {
-                Write-Host "WARN: objdump not found"
               }
+              Remove-Item $def -Force -ErrorAction SilentlyContinue
+              if ($made) { break }
             }
-
-            if ((Test-Path $def) -and ((Get-Item $def).Length -gt 0)) {
-              # Verify the def actually contains the symbols we need.
-              $missing = @($mustExport[$pair[0]] | Where-Object { -not (Select-String -Path $def -Pattern ("(^|\s)" + [regex]::Escape($_) + "(\s|$)") -Quiet) })
-              if ($missing.Count -gt 0) {
-                Write-Host "WARN: def for $($dll.Name) missing expected symbols: $($missing -join ', ') -- trying next candidate if any"
-                $defOk = $false
-              } else {
-                $defOk = $true
-              }
-              if ($defOk) {
-                if (-not $dlltool -or -not (Test-Path $dlltool)) {
-                  Write-Host "FAIL: dlltool not found -- cannot build MinGW import lib for $($dll.Name)"; exit 1
-                }
-                & $dlltool -m i386:x86-64 -d $def -l "C:\opencv\pylon-compat\$outName" -D $dll.Name
-                if ($LASTEXITCODE -eq 0 -and (Test-Path "C:\opencv\pylon-compat\$outName")) {
-                  # Verify the produced import lib actually contains a required symbol.
-                  $nmExe = 'C:\msys64\ucrt64\bin\nm.exe'
-                  if (-not (Test-Path $nmExe)) { $nmExe = (Get-Command nm.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
-                  $libOk = $true
-                  if ($mustExport[$pair[0]].Count -gt 0 -and $nmExe -and (Test-Path $nmExe)) {
-                    $nmOut = & $nmExe "C:\opencv\pylon-compat\$outName" 2>$null | Out-String
-                    foreach ($sym in $mustExport[$pair[0]]) {
-                      if ($nmOut -notmatch [regex]::Escape($sym)) {
-                        Write-Host "WARN: generated $outName does not contain expected symbol '$sym'"
-                        $libOk = $false
-                      }
-                    }
-                  }
-                  if ($libOk) {
-                    Copy-Item "C:\opencv\pylon-compat\$outName" "C:\pylonSDK\Development\Lib\x64\$outName" -Force
-                    Write-Host "generated $outName (MinGW) <- $($dll.Name)"
-                    $made = $true
-                  } else {
-                    Write-Host "WARN: rejecting generated $outName (missing required symbols); will try alternate DLL"
-                    Remove-Item "C:\opencv\pylon-compat\$outName" -Force -ErrorAction SilentlyContinue
-                  }
-                } else {
-                  Write-Host "WARN: dlltool failed for $($dll.Name) (exit $LASTEXITCODE)"
-                  $global:LASTEXITCODE = 0
-                }
-              }
-            } else {
-              Write-Host "WARN: no .def produced for $($dll.Name)"
-            }
-            Remove-Item $def -Force -ErrorAction SilentlyContinue
-
-            # If the preferred DLL produced a bad/empty def, try other candidates.
-            if (-not $made -and $cands.Count -gt 1) {
-              foreach ($alt in ($cands | Select-Object -Skip 1)) {
-                Write-Host "retrying with alternate DLL: $($alt.FullName)"
-                $def = Join-Path $env:TEMP ($pair[1] + '.def')
-                Remove-Item $def -Force -ErrorAction SilentlyContinue
-                if ($gendef -and (Test-Path $gendef)) {
-                  & $gendef -o $def $alt.FullName 2>$null
-                  if ((-not (Test-Path $def)) -or ((Get-Item $def).Length -eq 0)) {
-                    Push-Location $env:TEMP; & $gendef $alt.FullName 2>$null; Pop-Location
-                    $generated = Join-Path $env:TEMP ($alt.BaseName + '.def')
-                    if (Test-Path $generated) { Move-Item $generated $def -Force }
-                  }
-                }
-                if ((-not (Test-Path $def)) -or ((Get-Item $def).Length -eq 0)) {
-                  $exports = @(); $inTable = $false
-                  & $objdump -p $alt.FullName | ForEach-Object {
-                    $line = $_
-                    if ($line -match 'Ordinal/Name Pointer' -or $line -match 'ordinal\s+hint\s+RVA\s+name') { $inTable = $true; return }
-                    if ($inTable) {
-                      if ($line -match '^\s*\[\s*\d+\]\s+(\S+)') { $exports += $Matches[1]; return }
-                      if ($line -match '^\s*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)\s*$') { $exports += $Matches[1]; return }
-                      if ($line.Trim() -eq '' -and $exports.Count -gt 0) { $inTable = $false }
-                    }
-                  }
-                  $exports = @($exports | Where-Object { $_ -and $_ -match '^[A-Za-z_?][A-Za-z0-9_?@$.]*$' } | Select-Object -Unique)
-                  if ($exports.Count -gt 0) { @("LIBRARY $($alt.Name)", 'EXPORTS') + $exports | Set-Content -Path $def -Encoding ascii }
-                }
-                if ((Test-Path $def) -and ((Get-Item $def).Length -gt 0)) {
-                  $missing = @($mustExport[$pair[0]] | Where-Object { -not (Select-String -Path $def -Pattern ("(^|\s)" + [regex]::Escape($_) + "(\s|$)") -Quiet) })
-                  if ($missing.Count -eq 0) {
-                    & $dlltool -m i386:x86-64 -d $def -l "C:\opencv\pylon-compat\$outName" -D $alt.Name
-                    if ($LASTEXITCODE -eq 0 -and (Test-Path "C:\opencv\pylon-compat\$outName")) {
-                      $nmExe = 'C:\msys64\ucrt64\bin\nm.exe'
-                      if (-not (Test-Path $nmExe)) { $nmExe = (Get-Command nm.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
-                      $nmOut = ''; if ($nmExe -and (Test-Path $nmExe)) { $nmOut = & $nmExe "C:\opencv\pylon-compat\$outName" 2>$null | Out-String }
-                      $libOk = $true
-                      foreach ($sym in $mustExport[$pair[0]]) { if ($nmOut -notmatch [regex]::Escape($sym)) { $libOk = $false } }
-                      if ($libOk) {
-                        Copy-Item "C:\opencv\pylon-compat\$outName" "C:\pylonSDK\Development\Lib\x64\$outName" -Force
-                        Write-Host "generated $outName (MinGW) <- $($alt.Name)"
-                        $made = $true; Remove-Item $def -Force -ErrorAction SilentlyContinue; break
-                      } else {
-                        Write-Host "WARN: rejecting generated $outName from $($alt.Name) (missing required symbols)"
-                        Remove-Item "C:\opencv\pylon-compat\$outName" -Force -ErrorAction SilentlyContinue
-                      }
-                    }
-                    $global:LASTEXITCODE = 0
-                  } else {
-                    Write-Host "WARN: alt def for $($alt.Name) missing expected symbols: $($missing -join ', ')"
-                  }
-                }
-                Remove-Item $def -Force -ErrorAction SilentlyContinue
-              }
-            }
-
             if (-not $made) {
-              # No safe fallback: copying the MSVC .lib breaks the MinGW link
-              # ("skipping incompatible"/"file format not recognized").
-              Write-Host "FAIL: could not generate a MinGW import lib for $($pair[0]) (need its DLL + gendef/objdump + dlltool)."
-              Write-Host "      Refusing to copy the MSVC .lib -- it is not link-compatible with ucrt64 gcc."
+              Write-Host "FAIL: could not generate a MinGW import lib for $($spec.Prefix) (tried $($cands.Count) DLLs)."
+              Write-Host "      Refusing to copy the MSVC .lib -- incompatible with ucrt64 gcc."
               exit 1
             }
           }
           if (-not (Test-Path 'C:\pylonSDK\Development\include\pylonc\PylonC.H')) {
-            Write-Host 'WARN: C:\pylonSDK\Development\\include\pylonc\PylonC.h missing; headers found at:'
+            Write-Host 'WARN: C:\pylonSDK\Development\include\pylonc\PylonC.h missing; headers found at:'
             Get-ChildItem C:\pylonSDK -Recurse -Filter 'PylonC.H' | ForEach-Object { Write-Host "  $($_.FullName)" }
           }
           foreach ($required in @('pylonc.lib', 'pylonbase.lib', 'pylonutility.lib')) {
@@ -522,55 +385,16 @@ jobs:
           path: C:\opencv\build\install
           key: ${{ steps.pins.outputs.opencvcache }}
 
-      - name: Install Inno Setup (pinned)
-        shell: pwsh
-        run: |
-          $pins = @{}
-          Get-Content build-windows/pins-win.env | ForEach-Object {
-            if ($_ -notmatch '^\s*#' -and $_ -match '^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$') {
-              $pins[$Matches[1]] = $Matches[2]
-            }
-          }
-          $ver = $pins['INNO_VERSION']
-          $exe = "$env:TEMP\innosetup.exe"
-          $tag = 'is-' + $ver.Replace('.', '_')
-          Invoke-WebRequest -Uri "https://github.com/jrsoftware/issrc/releases/download/$tag/innosetup-$ver-x64.exe" -OutFile $exe -UseBasicParsing
-          $sha = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
-          if ($sha -ne $pins['INNO_SHA256'].ToLower()) {
-            Write-Host "innosetup sha256 mismatch: $sha (expected $($pins['INNO_SHA256']))"; exit 1
-          }
-          Start-Process $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\Inno' -Wait
-          if (-not (Test-Path 'C:\Inno\ISCC.exe')) { Write-Host 'ISCC.exe not found after install'; exit 1 }
-          Write-Host "Inno Setup $ver installed"
-
       - name: Build the zip
         shell: pwsh
         run: |
           $cache = Join-Path $env:USERPROFILE '.cache\lc'
           New-Item -ItemType Directory -Force -Path "$cache\go-build", "$cache\go-mod" | Out-Null
-          $env:PATH = "C:\go\bin;C:\msys64\ucrt64\bin;$env:PATH"
+          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
           $env:GOTOOLCHAIN = 'local'
           $env:GOCACHE = "$cache\go-build"
           $env:GOMODCACHE = "$cache\go-mod"
           $env:WIN_VERSION = '${{ github.ref_name }}'
-          # Sanity: confirm the pylon import libs are MinGW-compatible (not the
-          # MSVC .lib files from the Basler SDK, which MinGW ld rejects as
-          # "skipping incompatible" / "file format not recognized").
-          $nm = 'C:\msys64\ucrt64\bin\nm.exe'
-          foreach ($lib in @('C:\opencv\pylon-compat\pylonc.lib','C:\opencv\pylon-compat\pylonbase.lib','C:\opencv\pylon-compat\pylonutility.lib')) {
-            if (-not (Test-Path $lib)) { Write-Host "FAIL: missing $lib"; exit 1 }
-            $dump = & $nm $lib 2>&1 | Out-String
-            if ($LASTEXITCODE -ne 0 -or $dump -match 'file format not recognized') {
-              Write-Host "FAIL: $lib is not a MinGW-compatible import library (nm could not read it)."
-              Write-Host $dump
-              exit 1
-            }
-            Write-Host "ok: $lib is MinGW-readable"
-          }
-          $nmOut = & $nm 'C:\opencv\pylon-compat\pylonc.lib' 2>$null | Out-String
-          foreach ($sym in @('PylonInitialize','PylonCreateDeviceByIndex')) {
-            if ($nmOut -notmatch [regex]::Escape($sym)) { Write-Host "FAIL: pylonc.lib missing symbol $sym"; exit 1 }
-          }
           .\build-windows.ps1 -PylonDir C:\pylonSDK -MSYS2 C:\msys64
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
@@ -592,7 +416,16 @@ jobs:
       - name: Build the installer (.exe)
         shell: pwsh
         run: |
-          & C:\Inno\ISCC.exe "/DAppVersion=${{ github.ref_name }}" build-windows\live-control.iss
+          # Inno Setup is preinstalled on windows-2022 (no install step needed).
+          $iscc = @(
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe',
+            'C:\Inno\ISCC.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
+          if (-not $iscc) { Write-Host 'FAIL: ISCC.exe not found (Inno Setup should be preinstalled on windows-2022)'; exit 1 }
+          Write-Host "using $iscc"
+          & $iscc "/DAppVersion=${{ github.ref_name }}" build-windows\live-control.iss
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Get-ChildItem .\dist\Micalys-LiveControl-Setup-*.exe | ForEach-Object { Write-Host "built: $($_.FullName) ($([math]::Round($_.Length / 1MB)) MB)" }
 
