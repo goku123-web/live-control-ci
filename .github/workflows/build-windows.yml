@@ -52,7 +52,7 @@ jobs:
           "pylonsha=$($pins['PYLONINSTALLER_SHA256'])" >> $env:GITHUB_OUTPUT
 
       - name: Restore the Go caches
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~\.cache\lc\go-build
@@ -303,10 +303,6 @@ jobs:
           path: C:\opencv\build\install
           key: ${{ steps.pins.outputs.opencvcache }}
 
-      - name: Make the app icon for the installer
-        shell: pwsh
-        run: .\build-windows\png-to-ico.ps1
-
       - name: Install Inno Setup (pinned)
         shell: pwsh
         run: |
@@ -340,6 +336,21 @@ jobs:
           $env:WIN_VERSION = '${{ github.ref_name }}'
           .\build-windows.ps1 -PylonDir C:\pylonSDK -MSYS2 C:\msys64
           if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Save the Go caches
+        # Same restore/save split as the other caches: keep the module
+        # and build caches even when a later step fails.
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~\.cache\lc\go-build
+            ~\.cache\lc\go-mod
+          key: wingocache-go${{ steps.pins.outputs.go }}-${{ hashFiles('go.sum') }}
+
+      - name: Make the app icon for the installer
+        shell: pwsh
+        run: .\build-windows\png-to-ico.ps1
 
       - name: Build the installer (.exe)
         shell: pwsh
