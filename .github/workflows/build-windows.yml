@@ -144,50 +144,63 @@ jobs:
           } else {
             Write-Host "pylon installer matches pins-win.env"
           }
-          # --- unpack WITHOUT running the installer ---
-          # The Basler installer is a WiX "Burn" bundle: the engine's own
-          # /extract switch unpacks the payload (embedded MSIs etc.) to a
-          # folder without installing anything. msiexec /a then
-          # administrative-installs each MSI, extracting every file to
-          # disk without drivers or services. All no-side-effect.
+          # --- get the SDK files out of the installer ---
+          # The Basler installer is a WiX "Burn" bundle whose custom UI
+          # rejects the engine's /extract switch (exit 1639), so plan B:
+          # SILENTLY INSTALL it on this disposable runner and copy the
+          # installed tree. Side effects (drivers, registry) die with
+          # the runner; the extracted tree is cached, so this runs once
+          # per installer version.
           $extract = "$env:TEMP\pylon-extract"
           if (Test-Path $extract) { Remove-Item $extract -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $extract | Out-Null
           $t = Start-Process $exe -ArgumentList "/extract", "`"$extract`"" -Wait -PassThru
-          if ($t.ExitCode -ne 0 -or -not @(Get-ChildItem $extract -Recurse -File -ErrorAction SilentlyContinue).Count) {
-            Write-Host "WARN: /extract exit $($t.ExitCode) with empty payload — retrying with /layout"
-            $t = Start-Process $exe -ArgumentList "/layout", "`"$extract`"" -Wait -PassThru
+          $root = $null
+          if (@(Get-ChildItem $extract -Recurse -File -ErrorAction SilentlyContinue).Count -gt 0) {
+            # /extract worked: administrative-install every embedded MSI
+            # (extracts files without drivers or services).
+            $merge = "$env:TEMP\pylon-stage"
+            if (Test-Path $merge) { Remove-Item $merge -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path $merge | Out-Null
+            foreach ($m in Get-ChildItem $extract -Recurse -Filter *.msi) {
+              Write-Host "admin-install: $($m.Name)"
+              $a = Start-Process msiexec.exe -ArgumentList "/a `"$($m.FullName)`" /qn TARGETDIR=`"$merge`"" -Wait -PassThru
+              if ($a.ExitCode -ne 0) { Write-Host "WARN: admin-install failed for $($m.Name) (exit $($a.ExitCode))" }
+            }
+            # locate the true SDK root (pylonc headers + Runtime/Development)
+            $candidates = Get-ChildItem $merge, $extract -Recurse -Filter 'PylonC.H' -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\pylonc\\' }
+            if ($candidates) {
+              $root = $candidates[0].FullName
+              while ($root -and $root.Length -gt 3 -and -not (Test-Path (Join-Path $root 'Runtime')) -and -not (Test-Path (Join-Path $root 'Development'))) {
+                $root = Split-Path -Parent $root
+              }
+              if (-not $root -or $root.Length -le 3) { $root = $null }
+            }
           }
-          if (-not @(Get-ChildItem $extract -Recurse -File -ErrorAction SilentlyContinue).Count) {
-            Write-Host "FAIL: could not unpack the installer (Burn /extract and /layout both empty)."; Write-Host "Fallback: install pylon on a Windows machine, zip C:\pylonSDK, upload pylonSDK.zip to the '$env:INGREDIENTS_RELEASE' release and extend this step to prefer it."; exit 1
-          }
-          $merge = "$env:TEMP\pylon-stage"
-          if (Test-Path $merge) { Remove-Item $merge -Recurse -Force }
-          New-Item -ItemType Directory -Force -Path $merge | Out-Null
-          foreach ($m in Get-ChildItem $extract -Recurse -Filter *.msi) {
-            Write-Host "admin-install: $($m.Name)"
-            $t = Start-Process msiexec.exe -ArgumentList "/a `"$($m.FullName)`" /qn TARGETDIR=`"$merge`"" -Wait -PassThru
-            if ($t.ExitCode -ne 0) { Write-Host "WARN: admin-install failed for $($m.Name) (exit $($t.ExitCode))" }
-          }
-          # --- locate the true SDK root (has the pylonc headers AND
-          #     Runtime/Development) inside whatever we extracted ---
-          $candidates = Get-ChildItem $merge, $extract -Recurse -Filter 'PylonC.H' -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match '\\pylonc\\' }
-          if (-not $candidates) {
-            Write-Host 'FAIL: PylonC.h not found in the unpacked installer payload.'; Write-Host "Fallback: install pylon on a Windows machine, zip C:\pylonSDK, upload pylonSDK.zip to the '$env:INGREDIENTS_RELEASE' release."; exit 1
-          }
-          $root = $candidates[0].FullName
-          while ($root -and $root.Length -gt 3 -and -not (Test-Path (Join-Path $root 'Runtime')) -and -not (Test-Path (Join-Path $root 'Development'))) {
-            $root = Split-Path -Parent $root
-          }
-          if (-not $root -or $root.Length -le 3) {
-            Write-Host 'FAIL: could not locate the pylon SDK root (Runtime/Development) in the payload.'; exit 1
+          if (-not $root) {
+            Write-Host "/extract produced nothing usable (exit $($t.ExitCode)) -- silently installing on the disposable runner"
+            $log = "$env:TEMP\pylon-burn.log"
+            $t = Start-Process $exe -ArgumentList "/install", "/quiet", "/norestart", "-l", "`"$log`"" -Wait -PassThru
+            if ($t.ExitCode -ne 0) {
+              Write-Host "installer exit $($t.ExitCode); Burn log tail:"
+              if (Test-Path $log) { Get-Content $log -Tail 40 | Write-Host }
+            }
+            $src = $null
+            if (Test-Path 'C:\Program Files\Basler') {
+              $src = Get-ChildItem 'C:\Program Files\Basler' -Directory -Filter 'pylon*' |
+                Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            }
+            if (-not $src) {
+              Write-Host "FAIL: installer did not produce C:\Program Files\Basler\pylon* (exit $($t.ExitCode))."; Write-Host "Fallback: install pylon on a Windows machine, zip C:\pylonSDK, upload pylonSDK.zip to the '$env:INGREDIENTS_RELEASE' release and extend this step to prefer it."; exit 1
+            }
+            $root = $src.FullName
           }
           Write-Host "pylon SDK root: $root"
           robocopy $root 'C:\pylonSDK' /E /NFL /NDL /NJH /NJS /NP | Out-Null
           if ($LASTEXITCODE -ge 8) { Write-Host "FAIL: robocopy failed ($LASTEXITCODE)"; exit 1 }
           $global:LASTEXITCODE = 0
-          Remove-Item $extract, $merge -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item $extract, "$env:TEMP\pylon-stage" -Recurse -Force -ErrorAction SilentlyContinue
           if (-not (Get-ChildItem 'C:\pylonSDK' -Recurse -Filter 'PylonC.H' | Where-Object { $_.FullName -match 'pylonc' })) {
             Write-Host 'FAIL: PylonC.h not found under C:\pylonSDK after unpack'; exit 1
           }
