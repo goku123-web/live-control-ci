@@ -104,7 +104,7 @@ jobs:
           path: |
             C:\pylonSDK
             C:\opencv\pylon-compat
-          key: pylonsdk-${{ steps.pins.outputs.pylonsha }}
+          key: pylonsdk-${{ steps.pins.outputs.pylonsha }}-v2
 
       - name: Unpack the pylon SDK from the installer
         if: steps.pylonsdk-cache.outputs.cache-hit != 'true'
@@ -237,10 +237,34 @@ jobs:
           if (-not (Get-ChildItem 'C:\pylonSDK' -Recurse -Filter 'PylonC.H' | Where-Object { $_.FullName -match 'pylonc' })) {
             Write-Host 'FAIL: PylonC.h not found under C:\pylonSDK after unpack'; exit 1
           }
-          # Derive the pylon-compat import libs (SETUP_WINDOWS.md §4).
-          New-Item -ItemType Directory -Force -Path 'C:\opencv\pylon-compat' | Out-Null
-          Get-ChildItem C:\pylonSDK -Recurse -Filter *.lib | Where-Object Name -imatch '^PylonBase' | Select-Object -First 1 | Copy-Item -Destination C:\opencv\pylon-compat\pylonbase.lib
-          Get-ChildItem C:\pylonSDK -Recurse -Filter *.lib | Where-Object Name -imatch '^PylonUtility' | Select-Object -First 1 | Copy-Item -Destination C:\opencv\pylon-compat\pylonutility.lib
+          # Derive the unversioned import libs the link needs
+          # (SETUP_WINDOWS.md §4 + build-windows.ps1's -l flags):
+          # pylonc, pylonbase, pylonutility. Written to BOTH link paths:
+          # C:\opencv\pylon-compat (the CGO_LDFLAGS -L) and
+          # C:\pylonSDK\Development\Lib\x64 (the #cgo directives' -L).
+          New-Item -ItemType Directory -Force -Path 'C:\opencv\pylon-compat', 'C:\pylonSDK\Development\Lib\x64' | Out-Null
+          $allLibs = @(Get-ChildItem C:\pylonSDK -Recurse -Filter *.lib -ErrorAction SilentlyContinue)
+          Write-Host "import libs found in the SDK tree: $($allLibs.Count)"
+          $allLibs | Select-Object -First 25 | ForEach-Object { Write-Host "  lib: $($_.Name)" }
+          foreach ($pair in @(@('PylonC', 'pylonc.lib'), @('PylonBase', 'pylonbase.lib'), @('PylonUtility', 'pylonutility.lib'))) {
+            $hit = $allLibs | Where-Object Name -imatch ('^' + $pair[0]) | Select-Object -First 1
+            if ($hit) {
+              Copy-Item $hit.FullName "C:\opencv\pylon-compat\$($pair[1])" -Force
+              Copy-Item $hit.FullName "C:\pylonSDK\Development\Lib\x64\$($pair[1])" -Force
+              Write-Host "derived $($pair[1]) <- $($hit.Name)"
+            } else {
+              Write-Host "WARN: no import lib matching ^$($pair[0]) anywhere in the SDK tree"
+            }
+          }
+          if (-not (Test-Path 'C:\pylonSDK\Development\include\pylonc\PylonC.H')) {
+            Write-Host 'WARN: C:\pylonSDK\Development\include\pylonc\PylonC.h missing; headers found at:'
+            Get-ChildItem C:\pylonSDK -Recurse -Filter 'PylonC.H' | ForEach-Object { Write-Host "  $($_.FullName)" }
+          }
+          foreach ($required in @('pylonc.lib', 'pylonbase.lib', 'pylonutility.lib')) {
+            if (-not (Test-Path "C:\opencv\pylon-compat\$required")) {
+              Write-Host "FAIL: C:\opencv\pylon-compat\$required missing -- see the lib listing above."; exit 1
+            }
+          }
           Write-Host 'pylon SDK ready at C:\pylonSDK (+ pylon-compat libs)'
 
       - name: Save the unpacked pylon SDK
@@ -250,7 +274,7 @@ jobs:
           path: |
             C:\pylonSDK
             C:\opencv\pylon-compat
-          key: pylonsdk-${{ steps.pins.outputs.pylonsha }}
+          key: pylonsdk-${{ steps.pins.outputs.pylonsha }}-v2
 
       - name: Restore the built OpenCV install tree
         id: opencv-cache
