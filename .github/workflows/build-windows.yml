@@ -259,14 +259,20 @@ jobs:
           path: C:\opencv\build\install
           key: ${{ steps.pins.outputs.opencvcache }}
 
+      - name: Stage pins for the msys2 shell
+        # The msys2 shell neither starts in the workspace nor reliably
+        # exports GITHUB_WORKSPACE -- so hand it the pins at a fixed
+        # path instead of relying on relative paths.
+        if: steps.opencv-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: Copy-Item build-windows/pins-win.env C:\pins-win.env -Force
+
       - name: Build OpenCV 4.6.0 (first run only — cached afterwards)
         if: steps.opencv-cache.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: |
           set -e
-          # the msys2 shell does NOT start in the workspace
-          cd "$GITHUB_WORKSPACE"
-          pins() { grep -E "^$1=" build-windows/pins-win.env | head -1 | cut -d= -f2-; }
+          pins() { grep -E "^$1=" /c/pins-win.env | head -1 | cut -d= -f2-; }
           mkdir -p /c/opencv/src
           cd /c/opencv/src
           curl -sSL -o opencv.tar.gz https://github.com/opencv/opencv/archive/refs/tags/$(pins OPENCV_VERSION).tar.gz
