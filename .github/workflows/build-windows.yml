@@ -74,6 +74,7 @@ jobs:
             mingw-w64-ucrt-x86_64-x264
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-tools-git
 
       - name: Install the pinned Go toolchain
         shell: pwsh
@@ -104,7 +105,7 @@ jobs:
           path: |
             C:\pylonSDK
             C:\opencv\pylon-compat
-          key: pylonsdk-${{ steps.pins.outputs.pylonsha }}-v2
+          key: pylonsdk-${{ steps.pins.outputs.pylonsha }}-v3
 
       - name: Unpack the pylon SDK from the installer
         if: steps.pylonsdk-cache.outputs.cache-hit != 'true'
@@ -242,22 +243,70 @@ jobs:
           # pylonc, pylonbase, pylonutility. Written to BOTH link paths:
           # C:\opencv\pylon-compat (the CGO_LDFLAGS -L) and
           # C:\pylonSDK\Development\Lib\x64 (the #cgo directives' -L).
+          #
+          # The Basler libs ship as MSVC-format .lib files. The ucrt64
+          # (MinGW) linker rejects them as "incompatible"/"file format not
+          # recognized" (see CI link failure). Generate MinGW import
+          # libraries from the RUNTIME DLLs instead, using objdump (to read
+          # the PE export table) + dlltool (to build the import lib). Both
+          # ship with the ucrt64 binutils/gcc toolchain already installed.
+          $dlltool = 'C:\msys64\ucrt64\bin\dlltool.exe'
+          $objdump = 'C:\msys64\ucrt64\bin\objdump.exe'
+          if (-not (Test-Path $dlltool)) { $dlltool = (Get-Command dlltool.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
+          if (-not (Test-Path $objdump)) { $objdump = (Get-Command objdump.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
           New-Item -ItemType Directory -Force -Path 'C:\opencv\pylon-compat', 'C:\pylonSDK\Development\Lib\x64' | Out-Null
+          $allDlls = @(Get-ChildItem C:\pylonSDK -Recurse -Filter *.dll -ErrorAction SilentlyContinue)
           $allLibs = @(Get-ChildItem C:\pylonSDK -Recurse -Filter *.lib -ErrorAction SilentlyContinue)
-          Write-Host "import libs found in the SDK tree: $($allLibs.Count)"
+          Write-Host "DLLs found in the SDK tree: $($allDlls.Count) | import libs: $($allLibs.Count)"
           $allLibs | Select-Object -First 25 | ForEach-Object { Write-Host "  lib: $($_.Name)" }
-          foreach ($pair in @(@('PylonC', 'pylonc.lib'), @('PylonBase', 'pylonbase.lib'), @('PylonUtility', 'pylonutility.lib'))) {
-            $hit = $allLibs | Where-Object Name -imatch ('^' + $pair[0]) | Select-Object -First 1
-            if ($hit) {
-              Copy-Item $hit.FullName "C:\opencv\pylon-compat\$($pair[1])" -Force
-              Copy-Item $hit.FullName "C:\pylonSDK\Development\Lib\x64\$($pair[1])" -Force
-              Write-Host "derived $($pair[1]) <- $($hit.Name)"
+          $allDlls | Where-Object { $_.Name -match '(?i)^(PylonC|PylonBase|PylonUtility)' } | ForEach-Object { Write-Host "  dll: $($_.Name)" }
+          foreach ($pair in @(@('PylonC', 'pylonc'), @('PylonBase', 'pylonbase'), @('PylonUtility', 'pylonutility'))) {
+            $dll = $allDlls | Where-Object Name -imatch ('^' + $pair[0]) | Select-Object -First 1
+            $outName = "$($pair[1]).lib"
+            $made = $false
+            if ($dll -and $dlltool -and $objdump -and (Test-Path $dlltool) -and (Test-Path $objdump)) {
+              $def = Join-Path $env:TEMP ($pair[1] + '.def')
+              # Build a .def from the DLL's export table (objdump -p output).
+              $exports = @()
+              $inExport = $false
+              & $objdump -p $dll.FullName | ForEach-Object {
+                $line = $_
+                if ($line -match 'Ordinal/Name Pointer') { $inExport = $true; return }
+                if ($inExport) {
+                  if ($line -match '^\s*\[\s*\d+\]\s+(\S+)') { $exports += $Matches[1] }
+                  elseif ($line.Trim() -eq '' -and $exports.Count -gt 0) { $inExport = $false }
+                }
+              }
+              if ($exports.Count -gt 0) {
+                @("LIBRARY $($dll.Name)", 'EXPORTS') + $exports | Set-Content -Path $def -Encoding ascii
+                & $dlltool -d $def -l "C:\opencv\pylon-compat\$outName" -D $dll.Name
+                if ($LASTEXITCODE -eq 0 -and (Test-Path "C:\opencv\pylon-compat\$outName")) {
+                  Copy-Item "C:\opencv\pylon-compat\$outName" "C:\pylonSDK\Development\Lib\x64\$outName" -Force
+                  Write-Host "generated $outName (MinGW, $($exports.Count) exports) <- $($dll.Name)"
+                  $made = $true
+                } else {
+                  Write-Host "WARN: dlltool failed for $($dll.Name) (exit $LASTEXITCODE)"
+                  $global:LASTEXITCODE = 0
+                }
+              } else {
+                Write-Host "WARN: no exports parsed from $($dll.Name) via objdump"
+              }
+              Remove-Item $def -Force -ErrorAction SilentlyContinue
             } else {
-              Write-Host "WARN: no import lib matching ^$($pair[0]) anywhere in the SDK tree"
+              if (-not $dll) { Write-Host "WARN: no DLL matching ^$($pair[0]) in the SDK tree" }
+              if (-not $dlltool -or -not (Test-Path $dlltool)) { Write-Host "WARN: dlltool not found" }
+              if (-not $objdump -or -not (Test-Path $objdump)) { Write-Host "WARN: objdump not found" }
+            }
+            if (-not $made) {
+              # No safe fallback: copying the MSVC .lib breaks the MinGW link
+              # ("skipping incompatible"/"file format not recognized").
+              Write-Host "FAIL: could not generate a MinGW import lib for $($pair[0]) (need its DLL + objdump + dlltool)."
+              Write-Host "      Refusing to copy the MSVC .lib -- it is not link-compatible with ucrt64 gcc."
+              exit 1
             }
           }
           if (-not (Test-Path 'C:\pylonSDK\Development\include\pylonc\PylonC.H')) {
-            Write-Host 'WARN: C:\pylonSDK\Development\include\pylonc\PylonC.h missing; headers found at:'
+            Write-Host 'WARN: C:\pylonSDK\Development\\include\pylonc\PylonC.h missing; headers found at:'
             Get-ChildItem C:\pylonSDK -Recurse -Filter 'PylonC.H' | ForEach-Object { Write-Host "  $($_.FullName)" }
           }
           foreach ($required in @('pylonc.lib', 'pylonbase.lib', 'pylonutility.lib')) {
@@ -274,7 +323,7 @@ jobs:
           path: |
             C:\pylonSDK
             C:\opencv\pylon-compat
-          key: pylonsdk-${{ steps.pins.outputs.pylonsha }}-v2
+          key: pylonsdk-${{ steps.pins.outputs.pylonsha }}-v3
 
       - name: Restore the built OpenCV install tree
         id: opencv-cache
