@@ -15,7 +15,7 @@ ONE human act (browser, once):                     EVERY CI RUN (GitHub windows-
   installer .exe to the private                      ├─ Go 1.26.4                    (sha-pinned zip)
   "pylon-windows" release. Done.                     ├─ pylon installer              (downloaded,
         │                                            │   sha-verified, then UNPACKED
-        ▼                                            │   WITHOUT running it: 7-Zip +
+        ▼                                            │   WITHOUT running it: Burn /extract +
   the private pylon-windows release                  │   msiexec /a → C:\pylonSDK +
   (repo is private → assets                          │   compat libs; cached per sha)
    are private)                                      ├─ OpenCV 4.6.0                 (built from sha-pinned
@@ -29,7 +29,7 @@ ONE human act (browser, once):                     EVERY CI RUN (GitHub windows-
 
 - The proprietary pylon SDK enters GitHub exactly once, as the official
   installer on a **private release asset** — the smallest possible
-  manual act. CI never *runs* the installer: 7-Zip splits it, and
+  manual act. CI never *runs* the installer: the Burn engine's /extract unpacks it, and
   `msiexec /a` (administrative install) extracts every file to disk
   without installing drivers or services.
 - The first CI run **records** the installer's sha256 into
@@ -95,7 +95,7 @@ identity: never change it. Building it locally works with any Inno 6+:
 | Gotcha | Rule |
 | --- | --- |
 | Replacing the installer | clear `PYLONINSTALLER_SHA256` in `pins-win.env`, re-run workflow_dispatch on main once to re-record (and let it re-commit) |
-| If 7-Zip/msiexec can't unpack a future installer format | fallback: install pylon on any Windows machine, zip `C:\pylonSDK`, upload `pylonSDK.zip`, extend the unpack step to prefer it |
+| If Burn /extract or msiexec cannot unpack a future installer format | fallback: install pylon on any Windows machine, zip `C:\pylonSDK`, upload `pylonSDK.zip`, extend the unpack step to prefer it |
 | `windows-latest` | don't — the runner's preinstalled software is part of the environment; stay pinned |
 | Cache eviction | an idle week may drop the OpenCV/SDK caches → one slow run rebuilds them automatically |
 | MSYS2 package drift | shows up in the DLL baseline check, never silently |

@@ -8,7 +8,7 @@
 #                                        the first 30-60 min build)
 #   pylon SDK     <- the private pylon-windows release (the official
 #                    installer .exe, uploaded once via browser; CI
-#                    unpacks it WITHOUT running it — 7-Zip + msiexec
+#                    unpacks it WITHOUT running it — Burn /extract + msiexec
 #                    administrative install — and caches the tree)
 # then: build-windows.ps1 -> Inno Setup .exe -> DLL drift check ->
 # same Release as the .deb.
@@ -145,23 +145,22 @@ jobs:
             Write-Host "pylon installer matches pins-win.env"
           }
           # --- unpack WITHOUT running the installer ---
-          # 7-Zip splits the exe into its payload (embedded MSIs etc.);
-          # msiexec /a then administrative-installs each MSI, which
-          # extracts every file to disk without installing drivers or
-          # services. Both are safe no-side-effect operations.
-          $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
-          if (-not $sevenZip) {
-            choco install 7zip -y --no-progress | Out-Null
-            $sevenZip = Join-Path $env:ChocolateyInstall 'bin\7z.exe'
-          }
-          $extract = "$env:TEMP\pylon-7z"
+          # The Basler installer is a WiX "Burn" bundle: the engine's own
+          # /extract switch unpacks the payload (embedded MSIs etc.) to a
+          # folder without installing anything. msiexec /a then
+          # administrative-installs each MSI, extracting every file to
+          # disk without drivers or services. All no-side-effect.
+          $extract = "$env:TEMP\pylon-extract"
           if (Test-Path $extract) { Remove-Item $extract -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $extract | Out-Null
-          & $sevenZip x $exe "-o$extract" -y | Out-Null
-          if ($LASTEXITCODE -ge 2) {
-            Write-Host "FAIL: 7-Zip could not unpack the installer (exit $LASTEXITCODE)."; Write-Host "Fallback: install pylon on a Windows machine, zip C:\pylonSDK, upload pylonSDK.zip to the '$env:INGREDIENTS_RELEASE' release and extend this step to prefer it."; exit 1
+          $t = Start-Process $exe -ArgumentList "/extract", "`"$extract`"" -Wait -PassThru
+          if ($t.ExitCode -ne 0 -or -not @(Get-ChildItem $extract -Recurse -File -ErrorAction SilentlyContinue).Count) {
+            Write-Host "WARN: /extract exit $($t.ExitCode) with empty payload — retrying with /layout"
+            $t = Start-Process $exe -ArgumentList "/layout", "`"$extract`"" -Wait -PassThru
           }
-          $global:LASTEXITCODE = 0
+          if (-not @(Get-ChildItem $extract -Recurse -File -ErrorAction SilentlyContinue).Count) {
+            Write-Host "FAIL: could not unpack the installer (Burn /extract and /layout both empty)."; Write-Host "Fallback: install pylon on a Windows machine, zip C:\pylonSDK, upload pylonSDK.zip to the '$env:INGREDIENTS_RELEASE' release and extend this step to prefer it."; exit 1
+          }
           $merge = "$env:TEMP\pylon-stage"
           if (Test-Path $merge) { Remove-Item $merge -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $merge | Out-Null
