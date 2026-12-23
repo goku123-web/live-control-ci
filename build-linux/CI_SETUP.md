@@ -8,23 +8,31 @@ BUILD_REPRODUCIBLE.md §12 — this file is the hands-on companion.
 ## 1. The shape of it
 
 ```
-one-time (laptop, needs build-linux/pylon tarball):     every CI run (GitHub):
-  pylon tarball (sha256-checked vs pins.env)        pull the pinned image
-            │                                       ghcr.io/goku123-web/
-            ▼                                       live-control-deb-builder:
-  ./build-linux/push-builder-image.sh ghcr.io/<owner>     u24.04-go<go>-pylon<pylon>
-            │                                                 │
-            ▼                                                 ▼
-  pinned image in ghcr (private)  ──── same tag ────►  build-deb.sh in container
-                                                     → drift check → Release
+ONE human act (browser, once):                     EVERY CI RUN (GitHub ubuntu-latest):
+  laptop: build-linux/pylon/                          ├─ download pylon tarball from the
+  └─ upload tarball to the private                        private "ingredients" release
+     release tagged "ingredients"                       │  + sha256 check vs pins.env
+        (repo is private → asset                         ▼
+         is private)                                  ├─ build the pinned image ON the
+                                                       │  runner (same Dockerfile + gates,
+                                                       │  layers cached via actions/cache)
+                                                       ▼
+                                                       ├─ build-deb.sh in the container
+                                                       │  (Go caches via actions/cache)
+                                                       ├─ drift check → Release (.deb)
+                                                       └─ Inno twin: see build-windows/
 ```
 
-- The 981 MB pylon tarball never enters GitHub (git-ignored, over the 100 MB
-  hard limit, proprietary). Its contents live inside the pinned image instead.
+- **2026-12-22 redesign**: fully self-contained — no prepared machine,
+  no ghcr package, no `push-builder-image.sh` step. The tarball enters
+  GitHub exactly once as a private release asset; CI builds the image
+  itself every run. The old two-lane flow (ghcr image + package access
+  grant) is history — kept in §2 below for the record.
 - CI only triggers on **tag push** (`v*` or plain numbers like `1.1.0`) or a
   manual **workflow_dispatch** run — never on a plain `main` push.
 - Tag with a plain number: `git tag 1.1.0`. A `v` prefix leaks into the .deb
   version via `git describe`.
+- Speed: first run ~10 min (image layers + cold Go); warm ~3–4 min.
 
 ## 2. One-time setup, as performed (2026-12-21)
 
@@ -90,20 +98,18 @@ git tag 1.0.1 && git push origin 1.0.1                 # was created yet
 
 ## 4. Changing ingredients (rare)
 
-Any change to `build-linux/pins.env` (pylon, Go, Ubuntu base) requires rebuilding
-and re-pushing the image **from a machine that has the tarball in
-`build-linux/pylon/`**, then tagging a normal release — the workflow derives the
-image tag from pins.env, so nothing else changes:
+Any change to `build-linux/pins.env` (pylon, Go, Ubuntu base) is now a
+pure git operation — commit the new pins, push a tag; the next CI run
+builds the new image itself. For a **new pylon tarball**, also upload
+the new file to the `ingredients` release (the sha256 in pins.env is
+what CI verifies against). If the bundled library set changed on
+purpose, refresh the drift baseline:
+`cp dist/bundled-libs.txt build-linux/baseline-libs.txt` (see
+BUILD_REPRODUCIBLE.md §7).
 
-```bash
-edit build-linux/pins.env
-./build-linux/push-builder-image.sh ghcr.io/goku123-web
-git commit -am "pins: bump …" && git push origin main
-git tag 1.1.0 && git push origin 1.1.0
-```
-
-If the bundled library set changed on purpose, refresh the drift baseline:
-`cp dist/bundled-libs.txt build-linux/baseline-libs.txt` (see BUILD_REPRODUCIBLE.md §7).
+_The original section (kept for history): any change to `pins.env`
+required the laptop to hold the tarball in `build-linux/pylon/` and a
+`push-builder-image.sh` run — that lane is now optional, not required._
 
 ## 5. Token hygiene
 
@@ -121,4 +127,8 @@ If the bundled library set changed on purpose, refresh the drift baseline:
 - [x] First fully green run + Release `1.0.0` verified
       (2026-12-21: run succeeded; release carries live-control_1.0.0_amd64.deb,
       deb-sha256s.txt, bundled-libs.txt)
+- [ ] `ingredients` release created with the pylon tarball uploaded
+      (needed by the 2026-12-22 self-contained workflow — 981 MB,
+      fits GitHub's 2 GiB per-asset limit)
+- [ ] First green run of the self-contained workflow (workflow_dispatch)
 - [ ] PAT used during bring-up revoked and replaced

@@ -29,6 +29,13 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Version stamp for the zip name. CI passes WIN_VERSION (the git tag);
+# locally it falls back to "dev" — set $env:WIN_VERSION="1.2.3" to stamp
+# a local build. Invalid filename characters become underscores.
+$Version = if ($env:WIN_VERSION -and $env:WIN_VERSION.Trim() -ne "") {
+    ($env:WIN_VERSION.Trim() -replace '[^0-9A-Za-z.+-]', '_')
+} else { "dev" }
+
 function Write-Step([string]$msg) {
     Write-Host ""
     Write-Host "=== $msg ===" -ForegroundColor Cyan
@@ -289,15 +296,16 @@ $readmeContent = ($readmeLines -join "`r`n") + "`r`n"
 Write-Host "Created: Micalys Live Control.bat and README.txt"
 
 # --- Zip it ---
-Write-Step "Step 10: create zip"
-$zipPath = Join-Path $repo "dist\Micalys-LiveControl-win64.zip"
+Write-Step "Step 10: create zip (version: $Version)"
+$zipName = "Micalys-LiveControl-win64-$Version.zip"
+$zipPath = Join-Path $repo "dist\$zipName"
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 
 $tarExe = Get-Command tar -ErrorAction SilentlyContinue
 if ($tarExe -and (& tar --version 2>&1 | Select-Object -First 1) -match "bsdtar") {
     Push-Location (Join-Path $repo "dist")
     try {
-        & tar -caf "Micalys-LiveControl-win64.zip" "Micalys-LiveControl-win64"
+        & tar -caf $zipName "Micalys-LiveControl-win64"
     } finally {
         Pop-Location
     }

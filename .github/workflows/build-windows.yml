@@ -1,0 +1,261 @@
+# Windows CI — twin of build-deb.yml, fully self-contained: EVERYTHING
+# from start to end runs here. No prepared build machine, no Docker,
+# no oras, nothing installed on any Windows PC. The runner assembles
+# the whole toolchain every run:
+#   MSYS2 ucrt64  <- setup-msys2        (package list pinned in pins-win.env)
+#   Go            <- sha-pinned zip     (go.dev)
+#   OpenCV 4.6.0  <- built in CI        (sha-pinned sources; cached after
+#                                        the first 30-60 min build)
+#   pylon SDK     <- the private "ingredients" release (pylonSDK.zip,
+#                    uploaded once via browser; sha-recorded on the
+#                    first run, verified on every run)
+# then: build-windows.ps1 -> Inno Setup .exe -> DLL drift check ->
+# same Release as the .deb.
+#
+# Don't use windows-latest: the runner's preinstalled software is part
+# of the reproducible environment — keep it pinned, like everything else.
+
+name: build-windows
+
+on:
+  push:
+    tags: ['v*', '[0-9]*']
+  workflow_dispatch:
+
+permissions:
+  contents: write   # release upload + the one-time pins-win.env commit
+
+env:
+  INGREDIENTS_RELEASE: ingredients
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve the pins
+        id: pins
+        shell: pwsh
+        run: |
+          $pins = @{}
+          Get-Content build-windows/pins-win.env | ForEach-Object {
+            if ($_ -notmatch '^\s*#' -and $_ -match '^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$') {
+              $pins[$Matches[1]] = $Matches[2]
+            }
+          }
+          "go=$($pins['GO_VERSION'])" >> $env:GITHUB_OUTPUT
+          "opencvcache=$($pins['OPENCV_CACHE_KEY'])" >> $env:GITHUB_OUTPUT
+
+      - name: Restore the Go caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cache\lc\go-build
+            ~\.cache\lc\go-mod
+          key: wingocache-go${{ steps.pins.outputs.go }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            wingocache-go${{ steps.pins.outputs.go }}-
+
+      - name: Set up MSYS2 (ucrt64 toolchain + OpenCV build tools)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          release: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-ffmpeg
+            mingw-w64-ucrt-x86_64-x264
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+
+      - name: Install the pinned Go toolchain
+        shell: pwsh
+        run: |
+          $pins = @{}
+          Get-Content build-windows/pins-win.env | ForEach-Object {
+            if ($_ -notmatch '^\s*#' -and $_ -match '^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$') {
+              $pins[$Matches[1]] = $Matches[2]
+            }
+          }
+          $zip = "$env:TEMP\go.zip"
+          Invoke-WebRequest -Uri "https://dl.google.com/go/go$($pins['GO_VERSION']).windows-amd64.zip" -OutFile $zip -UseBasicParsing
+          $sha = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          if ($sha -ne $pins['GO_SHA256'].ToLower()) {
+            Write-Host "go.zip sha256 mismatch: $sha (expected $($pins['GO_SHA256']))"; exit 1
+          }
+          if (Test-Path C:\go) { Remove-Item C:\go -Recurse -Force }
+          Expand-Archive -Path $zip -DestinationPath C:\ -Force
+          C:\go\bin\go.exe version
+
+      - name: Fetch the pylon SDK from the ingredients release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $pins = @{}
+          Get-Content build-windows/pins-win.env | ForEach-Object {
+            if ($_ -notmatch '^\s*#' -and $_ -match '^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$') {
+              $pins[$Matches[1]] = $Matches[2]
+            }
+          }
+          $dir = "$env:TEMP\ingredients"
+          if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          gh release download "$env:INGREDIENTS_RELEASE" --repo "$env:GITHUB_REPOSITORY" --pattern "pylonSDK.zip" --dir $dir
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "FAIL: could not download pylonSDK.zip from the '$env:INGREDIENTS_RELEASE' release."; Write-Host "Create it once: GitHub -> Releases -> Draft a new release -> tag '$env:INGREDIENTS_RELEASE' -> upload pylonSDK.zip (a zip OF the C:\pylonSDK folder) -> Publish."; exit 1
+          }
+          $zip = Join-Path $dir "pylonSDK.zip"
+          $sha = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          $pinned = $pins['PYLONZIP_SHA256']
+          if ([string]::IsNullOrWhiteSpace($pinned)) {
+            # First run: record the identity into pins-win.env and commit
+            # it back, so every later run verifies against it.
+            if ($env:GITHUB_REF -notmatch '^refs/heads/') {
+              Write-Host "FAIL: PYLONZIP_SHA256 is empty in pins-win.env. Run this workflow once via workflow_dispatch on a branch (main) to record it."; exit 1
+            }
+            (Get-Content build-windows/pins-win.env) -replace '^PYLONZIP_SHA256=.*', "PYLONZIP_SHA256=$sha" | Set-Content build-windows/pins-win.env -Encoding ascii
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add build-windows/pins-win.env
+            git commit -m "pins(win): record pylonSDK.zip sha256 (first CI run)"
+            git push
+            Write-Host "recorded PYLONZIP_SHA256=$sha and committed it"
+          } elseif ($pinned.ToLower() -ne $sha) {
+            Write-Host "FAIL: pylonSDK.zip sha256 mismatch."; Write-Host "  recorded: $pinned"; Write-Host "  actual:   $sha"; Write-Host "If you deliberately replaced the SDK, clear PYLONZIP_SHA256 in pins-win.env and re-run to re-record."; exit 1
+          } else {
+            Write-Host "pylonSDK.zip matches pins-win.env"
+          }
+          # The zip must contain the pylonSDK folder itself; accept both
+          # that layout and a flat zip of its contents.
+          & tar -xf $zip -C C:\
+          if (-not (Test-Path 'C:\pylonSDK')) {
+            New-Item -ItemType Directory -Force -Path 'C:\pylonSDK' | Out-Null
+            & tar -xf $zip -C 'C:\pylonSDK'
+          }
+          if (-not (Get-ChildItem 'C:\pylonSDK' -Recurse -Filter 'PylonC.H' | Where-Object { $_.FullName -match 'pylonc' })) {
+            Write-Host 'FAIL: PylonC.h not found under C:\pylonSDK after extract'; exit 1
+          }
+          # Derive the pylon-compat import libs (SETUP_WINDOWS.md §4).
+          New-Item -ItemType Directory -Force -Path 'C:\opencv\pylon-compat' | Out-Null
+          Get-ChildItem C:\pylonSDK -Recurse -Filter *.lib | Where-Object Name -imatch '^PylonBase' | Select-Object -First 1 | Copy-Item -Destination C:\opencv\pylon-compat\pylonbase.lib
+          Get-ChildItem C:\pylonSDK -Recurse -Filter *.lib | Where-Object Name -imatch '^PylonUtility' | Select-Object -First 1 | Copy-Item -Destination C:\opencv\pylon-compat\pylonutility.lib
+          Write-Host 'pylon SDK ready at C:\pylonSDK (+ pylon-compat libs)'
+
+      - name: Restore the built OpenCV install tree
+        id: opencv-cache
+        uses: actions/cache@v4
+        with:
+          path: C:\opencv\build\install
+          key: ${{ steps.pins.outputs.opencvcache }}
+
+      - name: Build OpenCV 4.6.0 (first run only — cached afterwards)
+        if: steps.opencv-cache.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: |
+          set -e
+          pins() { grep -E "^$1=" build-windows/pins-win.env | head -1 | cut -d= -f2-; }
+          mkdir -p /c/opencv/src
+          cd /c/opencv/src
+          curl -sSL -o opencv.tar.gz https://github.com/opencv/opencv/archive/refs/tags/$(pins OPENCV_VERSION).tar.gz
+          curl -sSL -o contrib.tar.gz https://github.com/opencv/opencv_contrib/archive/refs/tags/$(pins OPENCV_VERSION).tar.gz
+          echo "$(pins OPENCV_TARBALL_SHA256)  opencv.tar.gz" | sha256sum -c -
+          echo "$(pins OPENCV_CONTRIB_TARBALL_SHA256)  contrib.tar.gz" | sha256sum -c -
+          tar -xzf opencv.tar.gz && tar -xzf contrib.tar.gz
+          # The exact SETUP_WINDOWS.md §3 configure line — BUILD_LIST is
+          # exactly what gocv v0.31 links; contrib modules included.
+          cmake -S C:/opencv/src/opencv-$(pins OPENCV_VERSION) -B C:/opencv/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=C:/opencv/build/install \
+            -DOPENCV_EXTRA_MODULES_PATH=C:/opencv/src/opencv_contrib-$(pins OPENCV_VERSION)/modules \
+            -DBUILD_SHARED_LIBS=ON \
+            -DBUILD_LIST=core,imgproc,imgcodecs,videoio,highgui,video,objdetect,features2d,calib3d,dnn,photo,face,xfeatures2d,plot,tracking,img_hash,bgsegm,aruco,wechat_qrcode,ximgproc \
+            -DWITH_FFMPEG=OFF -DWITH_GSTREAMER=OFF -DWITH_VTK=OFF -DWITH_QT=OFF \
+            -DWITH_IPP=OFF -DWITH_OPENCL=OFF -DWITH_TBB=OFF \
+            -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOCS=OFF \
+            -DBUILD_JAVA=OFF -DBUILD_opencv_python2=OFF -DBUILD_opencv_python3=OFF
+          cmake --build C:/opencv/build --parallel
+          cmake --install C:/opencv/build
+          ls C:/opencv/build/install
+
+      - name: Make the app icon for the installer
+        shell: pwsh
+        run: .\build-windows\png-to-ico.ps1
+
+      - name: Install Inno Setup (pinned)
+        shell: pwsh
+        run: |
+          $pins = @{}
+          Get-Content build-windows/pins-win.env | ForEach-Object {
+            if ($_ -notmatch '^\s*#' -and $_ -match '^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$') {
+              $pins[$Matches[1]] = $Matches[2]
+            }
+          }
+          $ver = $pins['INNO_VERSION']
+          $exe = "$env:TEMP\innosetup.exe"
+          $tag = 'is-' + $ver.Replace('.', '_')
+          Invoke-WebRequest -Uri "https://github.com/jrsoftware/issrc/releases/download/$tag/innosetup-$ver-x64.exe" -OutFile $exe -UseBasicParsing
+          $sha = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
+          if ($sha -ne $pins['INNO_SHA256'].ToLower()) {
+            Write-Host "innosetup sha256 mismatch: $sha (expected $($pins['INNO_SHA256']))"; exit 1
+          }
+          Start-Process $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\Inno' -Wait
+          if (-not (Test-Path 'C:\Inno\ISCC.exe')) { Write-Host 'ISCC.exe not found after install'; exit 1 }
+          Write-Host "Inno Setup $ver installed"
+
+      - name: Build the zip
+        shell: pwsh
+        run: |
+          $cache = Join-Path $env:USERPROFILE '.cache\lc'
+          New-Item -ItemType Directory -Force -Path "$cache\go-build", "$cache\go-mod" | Out-Null
+          $env:PATH = "C:\go\bin;C:\msys64\ucrt64\bin;$env:PATH"
+          $env:GOTOOLCHAIN = 'local'
+          $env:GOCACHE = "$cache\go-build"
+          $env:GOMODCACHE = "$cache\go-mod"
+          $env:WIN_VERSION = '${{ github.ref_name }}'
+          .\build-windows.ps1 -PylonDir C:\pylonSDK -MSYS2 C:\msys64
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Build the installer (.exe)
+        shell: pwsh
+        run: |
+          & C:\Inno\ISCC.exe "/DAppVersion=${{ github.ref_name }}" build-windows\live-control.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-ChildItem .\dist\Micalys-LiveControl-Setup-*.exe | ForEach-Object { Write-Host "built: $($_.FullName) ($([math]::Round($_.Length / 1MB)) MB)" }
+
+      - name: Verify bundled DLL set against baseline
+        shell: pwsh
+        run: .\build-windows\check-dlls.ps1 -Payload .\dist\Micalys-LiveControl-win64
+
+      - name: Attach the package to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $zip = (Get-ChildItem .\dist\Micalys-LiveControl-win64-*.zip |
+              Sort-Object LastWriteTime | Select-Object -Last 1).FullName
+          $exe = (Get-ChildItem .\dist\Micalys-LiveControl-Setup-*.exe |
+              Sort-Object LastWriteTime | Select-Object -Last 1).FullName
+          gh release view "$env:GITHUB_REF_NAME" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload "$env:GITHUB_REF_NAME" $exe $zip .\dist\dll-list.txt --clobber
+          } else {
+            gh release create "$env:GITHUB_REF_NAME" --generate-notes $exe $zip .\dist\dll-list.txt
+          }
+
+      - name: Keep the package as a workflow artifact
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-control-win64
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/dll-list.txt
+          if-no-files-found: error

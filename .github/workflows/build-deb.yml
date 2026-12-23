@@ -1,12 +1,13 @@
 # CI for the reproducible .deb — see build-linux/BUILD_REPRODUCIBLE.md §12.
 #
-# Two lanes:
-#   setup (manual, local):  ./build-linux/push-builder-image.sh ghcr.io/<owner>
-#     builds + pushes the checksum-verified builder image; the 981 MB
-#     pylon tarball never enters GitHub.
-#   this workflow (on tag push or manual run): pulls that pinned image,
-#     runs the unchanged wrapper in registry mode, verifies the drift
-#     check, and attaches the .deb + checksum log to a GitHub Release.
+# Fully self-contained: EVERYTHING from start to end runs here. No
+# prepared machine, no pre-pushed builder image, no ghcr package. The
+# pylon tarball (account-gated at Basler, 981 MB) enters GitHub exactly
+# once — as an asset on the private "ingredients" release. Each run:
+# downloads it, checks the sha256 against build-linux/pins.env, builds
+# the pinned Docker image right here (layers cached via the GitHub
+# Actions cache), and runs the unchanged build-linux/build-deb-docker.sh
+# in registry mode.
 #
 # Tag with a plain number (e.g. `git tag 1.2.0`) — build-deb.sh derives
 # the .deb version from `git describe`; a "v" prefix would leak into it.
@@ -19,11 +20,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # create the Release
-  packages: read    # pull the private builder image
+  contents: write   # create the Release + download the ingredients asset
 
 env:
-  REGISTRY: ghcr.io
+  INGREDIENTS_RELEASE: ingredients
 
 jobs:
   build:
@@ -35,14 +35,14 @@ jobs:
           # inside the container to derive the .deb version.
           fetch-depth: 0
 
-      - name: Resolve the pinned image name
+      - name: Resolve the pins
         id: pins
         run: |
           # shellcheck source=build-linux/pins.env
           . build-linux/pins.env
-          owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
           # Tag format must match build-linux/build-deb-docker.sh / push-builder-image.sh
-          echo "image=${REGISTRY}/${owner}/live-control-deb-builder:u24.04-go${GO_VERSION}-pylon${PYLON_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=u24.04-go${GO_VERSION}-pylon${PYLON_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tarball=${PYLON_TARBALL}" >> "$GITHUB_OUTPUT"
           echo "go=${GO_VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Restore the Go caches
@@ -61,20 +61,52 @@ jobs:
           restore-keys: |
             gocache-go${{ steps.pins.outputs.go }}-
 
-      - name: Log in to the container registry
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Fetch the pylon tarball from the ingredients release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p build-linux/pylon
+          gh release download "$INGREDIENTS_RELEASE" --repo "$GITHUB_REPOSITORY" \
+              --pattern "${{ steps.pins.outputs.tarball }}" --dir build-linux/pylon \
+            || {
+              echo "FAIL: could not download ${{ steps.pins.outputs.tarball }} from the '$INGREDIENTS_RELEASE' release." >&2
+              echo "Create it once: GitHub -> Releases -> Draft a new release -> tag '$INGREDIENTS_RELEASE'" >&2
+              echo "-> upload build-linux/pylon/${{ steps.pins.outputs.tarball }} from the laptop -> Publish." >&2
+              exit 1
+            }
+          # shellcheck source=build-linux/pins.env
+          . build-linux/pins.env
+          echo "$PYLON_SHA256  build-linux/pylon/$PYLON_TARBALL" | sha256sum --check -
+          echo "pylon tarball matches pins.env"
 
-      - name: Pull the pinned builder image
-        run: docker pull '${{ steps.pins.outputs.image }}'
+      - name: Build the pinned builder image (layers cached)
+        # Same Dockerfile + checksum gates as the local flow; the gha
+        # cache carries the heavy layers (apt, pylon, Go) across runs,
+        # so this is minutes on the first run and ~a minute after.
+        run: |
+          # shellcheck source=build-linux/pins.env
+          . build-linux/pins.env
+          TAG="u24.04-go${GO_VERSION}-pylon${PYLON_VERSION}"
+          docker buildx build \
+            --file build-linux/Dockerfile \
+            --build-arg UBUNTU_IMAGE="$UBUNTU_IMAGE" \
+            --build-arg GO_VERSION="$GO_VERSION" \
+            --build-arg GO_SHA256="$GO_SHA256" \
+            --build-arg PYLON_TARBALL="$PYLON_TARBALL" \
+            --build-arg PYLON_SHA256="$PYLON_SHA256" \
+            --cache-from type=gha \
+            --cache-to type=gha,mode=max \
+            --tag "live-control-deb-builder:${TAG}" \
+            --load \
+            build-linux/pylon
 
       - name: Build the .deb inside the pinned image
         run: ./build-linux/build-deb-docker.sh
         env:
-          DEB_BUILDER_IMAGE: ${{ steps.pins.outputs.image }}
+          # Registry mode: the wrapper sees the locally built image and
+          # skips its own tarball/image stages (both already verified
+          # above); the Go caches ride the bind-mounted host dirs.
+          DEB_BUILDER_IMAGE: live-control-deb-builder:${{ steps.pins.outputs.tag }}
           GO_BUILD_CACHE_DIR: ~/.cache/live-control/go-build
           GO_MOD_CACHE_DIR: ~/.cache/live-control/go-mod
 

@@ -282,38 +282,38 @@ can be identified later), and prints the final summary.
 ## 12. CI — GitHub Actions
 
 [`../.github/workflows/build-deb.yml`](../.github/workflows/build-deb.yml).
-Two lanes, split so the 981 MB pylon tarball never enters GitHub
-(git rejects files > 100 MB anyway):
+**Fully self-contained** (since 2026-12-22): every run does everything,
+on GitHub's side. No prepared machine, no pre-pushed image, no ghcr
+package access to manage.
 
-**Lane 1 — publish the builder image (once, and whenever pins.env
-changes; run locally):**
+The one thing CI cannot fetch itself is the 981 MB pylon tarball
+(account-gated at Basler, git rejects > 100 MB anyway): it enters
+GitHub **exactly once**, as an asset on the private
+**`ingredients`** release (browser upload — right-click the tarball
+on the laptop → GitHub → Releases → tag `ingredients` → attach →
+Publish).
 
-```bash
-docker login ghcr.io        # PAT with write:packages
-./build-linux/push-builder-image.sh ghcr.io/<owner>
-```
+Every run then:
 
-Verifies the tarball against pins.env, builds the image (same
-checksum gates), pushes it as
-`ghcr.io/<owner>/live-control-deb-builder:u24.04-go…-pylon…`.
-Then on GitHub: link the package to the repo (package page →
-Package settings → Add repository) so the workflow's token may pull it.
+1. downloads the tarball from that release and checks its sha256
+   against `pins.env`;
+2. builds the pinned image right on the runner — same Dockerfile,
+   same checksum gates, layers cached across runs via the GitHub
+   Actions cache (`type=gha`);
+3. runs `./build-linux/build-deb-docker.sh` in **registry mode**
+   (the wrapper sees the locally built image, so it skips its own
+   tarball-check and image-build stages — both already verified),
+   with the Go caches bind-mounted from `actions/cache`;
+4. the drift check (§6) runs as always — the baseline travels with
+   the source, so a CI build cannot ship anything a local build
+   wouldn't — and the .deb + `debled checksums` +
+   `bundled-libs.txt` land on a GitHub Release.
 
-**Lane 2 — build the .deb (per release; GitHub's side):**
+**Changing pins:** edit `pins.env`, commit, push a tag. The next run
+builds the new image itself — nothing to push from a laptop anymore.
+(`push-builder-image.sh` remains for anyone who wants the optional
+ghcr lane: a locally built image CI could pull instead — see git
+history / CI_SETUP.md for the old two-lane flow.)
 
-push a tag (`git tag 1.2.0 && git push origin 1.2.0`) or use the
-workflow's manual Run button. The workflow pulls the pinned image,
-runs `./build-linux/build-deb-docker.sh` in **registry mode** — the wrapper
-skips its tarball-check and image-build stages when `DEB_BUILDER_IMAGE`
-names a locally present image, since those ingredients were
-checksum-verified when the image was pushed — then the drift check
-(§6) runs as always, and the .deb + `deb-sha256s.txt` +
-`bundled-libs.txt` are attached to a GitHub Release.
-
-The drift baseline travels with the source, so CI enforces the same
-golden sample as local builds: a CI build cannot ship anything a local
-build wouldn't.
-
-**Changing pins:** edit `pins.env` → run Lane 1 (pushes the new image
-tag; the workflow resolves the tag from pins.env) → commit → tag →
-Lane 2 ships it.
+**Speed:** first run ~10 min (image layers + cold Go build); warm
+runs ~3–4 min (cached layers + Go caches).
