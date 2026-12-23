@@ -11,50 +11,50 @@ portable zip is built alongside it as a no-admin fallback.
 
 ```
 ONE human act (browser, once):                     EVERY CI RUN (GitHub windows-2022):
-  zip C:\pylonSDK (right-click ->                     ├─ MSYS2 ucrt64 + cmake/ninja   (setup-msys2)
-  compress) -> GitHub Releases ->                     ├─ Go 1.26.4                    (sha-pinned zip)
-  tag "ingredients" -> upload                        ├─ pylonSDK.zip                 (downloaded from the
-  pylonSDK.zip -> Publish. Done.                     │                                "pylon-windows" release,
-        │                                            │                                sha-verified, extracted
-        ▼                                            │                                to C:\pylonSDK + compat libs)
-  the private "pylon-windows" release                  ├─ OpenCV 4.6.0                 (built from sha-pinned
-  (repo is private -> assets                         │                                sources; 30-60 min once,
-   are private)                                      │                                then actions/cache)
-                                                    ├─ go build + DLL bundling      (build-windows.ps1, unchanged)
+  upload the official pylon                          ├─ MSYS2 ucrt64 + cmake/ninja   (setup-msys2)
+  installer .exe to the private                      ├─ Go 1.26.4                    (sha-pinned zip)
+  "pylon-windows" release. Done.                     ├─ pylon installer              (downloaded,
+        │                                            │   sha-verified, then UNPACKED
+        ▼                                            │   WITHOUT running it: 7-Zip +
+  the private pylon-windows release                  │   msiexec /a → C:\pylonSDK +
+  (repo is private → assets                          │   compat libs; cached per sha)
+   are private)                                      ├─ OpenCV 4.6.0                 (built from sha-pinned
+                                                    │   sources; 30-60 min once,
+                                                    │   then actions/cache)
+                                                    ├─ go build + DLL bundling      (build-windows.ps1)
                                                     ├─ DLL drift check              (vs baseline-dlls.txt)
-                                                    ├─ Inno Setup (pinned)          -> Setup .exe
-                                                    └─ .exe + portable zip          -> same Release as the .deb
+                                                    ├─ Inno Setup (pinned)          → Setup .exe
+                                                    └─ .exe + portable zip          → same Release as the .deb
 ```
 
-- The proprietary pylon SDK enters GitHub exactly once, through a
-  **private release asset** — the smallest possible manual act, done
-  in the browser from wherever the SDK already exists.
-- The first CI run **records** `PYLONZIP_SHA256` into `pins-win.env`
-  and commits it back automatically; every later run verifies it.
-- Everything else (Go, Inno, OpenCV sources) is sha-pinned from
-  public sources — fully automated.
+- The proprietary pylon SDK enters GitHub exactly once, as the official
+  installer on a **private release asset** — the smallest possible
+  manual act. CI never *runs* the installer: 7-Zip splits it, and
+  `msiexec /a` (administrative install) extracts every file to disk
+  without installing drivers or services.
+- The first CI run **records** the installer's sha256 into
+  `pins-win.env` (key `PYLONINSTALLER_SHA256`) and commits it back;
+  every later run verifies it. The unpacked SDK is cached under the
+  same sha, so the unpack happens once per installer version.
+- Everything else (Go, Inno, OpenCV sources) is sha-pinned from public
+  sources — fully automated.
 
 ## 2. One-time setup
 
-1. On whatever machine already has the pylon SDK (your Windows box/VM):
-   right-click `C:\pylonSDK` → *Send to → Compressed (zipped) folder*.
-   The zip must contain the **pylonSDK folder itself**.
-2. GitHub → the repo → *Releases* → **Draft a new release** →
-   *Choose a tag* → type **`ingredients`** → *Create new tag* →
-   attach `pylonSDK.zip` → **Publish**. (The repo is private, so the
-   asset is private; GITHUB_TOKEN can download it in CI.)
-3. Actions → **build-windows** → *Run workflow* on `main`
-   (workflow_dispatch). This first run: records + commits the pylon
-   sha, builds OpenCV (30–60 min, one time), produces the exe + zip
-   as workflow artifacts, and creates `baseline-dlls.txt`.
-4. Review `baseline-dlls.txt` (it will have been left in the workflow
-   workspace — its content is in the `dll-list.txt` artifact) and
-   commit it: `Copy-Item dist\dll-list.txt build-windows\baseline-dlls.txt`
-   from a local build, or copy the artifact's file. Until committed,
-   each run re-creates rather than verifies.
+1. Upload `Basler.pylon.<version>.exe` to a release tagged
+   **`pylon-windows`** (browser: Releases → Draft → tag `pylon-windows`
+   → drag the installer → Publish). Done 2026-12-23 with
+   `Basler.pylon.26.08.1.exe`.
+2. Actions → **build-windows** → *Run workflow* on `main`
+   (workflow_dispatch). This first run: records + commits the installer
+   sha, unpacks the SDK, builds OpenCV (30–60 min, one time), produces
+   the exe + zip as workflow artifacts, and creates `baseline-dlls.txt`.
+3. Review and commit `baseline-dlls.txt` (its content ships as the
+   `dll-list.txt` artifact) — until committed, each run re-creates
+   rather than verifies.
 
-That's the entire bring-up. No machine setup survives this list — a
-new contributor with zero Windows machines could reproduce it.
+That's the entire bring-up — a new contributor with zero Windows
+machines could reproduce it.
 
 ## 3. Cutting a release
 
@@ -62,52 +62,52 @@ Same tag drives both OSes:
 
 ```bash
 git push origin main
-git tag 1.1.0                # plain number, no "v"
-git push origin 1.1.0        # fires build-deb.yml AND build-windows.yml
+git tag 1.1.2                # plain number, no "v"
+git push origin 1.1.2        # fires build-deb.yml AND build-windows.yml
 ```
 
-The Release ends up with `live-control_1.1.0_amd64.deb`, the Windows
-installer **`Micalys-LiveControl-Setup-1.1.0.exe`**, and the portable
-`Micalys-LiveControl-win64-1.1.0.zip` (+ checksum / DLL lists).
+The Release ends up with `live-control_1.1.2_amd64.deb`, the Windows
+installer **`Micalys-LiveControl-Setup-1.1.2.exe`**, and the portable
+`Micalys-LiveControl-win64-1.1.2.zip` (+ checksum / DLL lists).
 
 The installer (`live-control.iss`) wraps the UNCHANGED portable folder:
 same launcher .bat, same %APPDATA% data model — it only adds the
 wizard, start-menu/desktop icons, the optional Basler USB driver step,
 and uninstall support. The AppId GUID in the .iss is the upgrade
 identity: never change it. Building it locally works with any Inno 6+:
-`ISCC.exe /DAppVersion=1.1.0 build-windows\live-control.iss`.
+`ISCC.exe /DAppVersion=1.1.2 build-windows\live-control.iss`.
 
 ## 4. Checks and speed
 
-- **Ingredient verification** — every run re-checks pylonSDK.zip
-  against the sha recorded in `pins-win.env`; a swapped SDK fails
+- **Ingredient verification** — every run re-checks the installer
+  against the sha recorded in `pins-win.env`; a swapped installer fails
   before any build time is spent.
 - **DLL drift check** — `check-dlls.ps1` against `baseline-dlls.txt`.
-- **Caches** — Go module/build caches AND the built OpenCV install
-  tree are cached (`actions/cache`). OpenCV rebuilds only on cache
-  miss (first run, cache eviction after ~7 idle days, or a bump of
-  `OPENCV_CACHE_KEY` in pins-win.env).
-- Expect **~8–12 min** per warm run (MSYS2 + Go + pylon + OpenCV
-  restore + build + Inno's lzma2/max). The first run adds ~40 min for
-  the one-time OpenCV compile.
+- **Caches** — Go module/build caches, the unpacked pylon SDK, and the
+  built OpenCV install tree are all cached (`actions/cache`). OpenCV
+  rebuilds only on cache miss (first run, ~7 idle days eviction, or a
+  bump of `OPENCV_CACHE_KEY`).
+- Expect **~8–12 min** per warm run. The first run adds ~40 min for the
+  one-time OpenCV compile (plus the installer unpack).
 
 ## 5. Gotchas
 
 | Gotcha | Rule |
 | --- | --- |
-| pylonSDK.zip layout | zip OF the `pylonSDK` folder (not of its contents); the workflow tolerates both but the folder form is canonical |
-| Replacing the SDK | clear `PYLONZIP_SHA256` in `pins-win.env`, re-run workflow_dispatch on main once to re-record |
+| Replacing the installer | clear `PYLONINSTALLER_SHA256` in `pins-win.env`, re-run workflow_dispatch on main once to re-record (and let it re-commit) |
+| If 7-Zip/msiexec can't unpack a future installer format | fallback: install pylon on any Windows machine, zip `C:\pylonSDK`, upload `pylonSDK.zip`, extend the unpack step to prefer it |
 | `windows-latest` | don't — the runner's preinstalled software is part of the environment; stay pinned |
-| Cache eviction | an idle week may drop the OpenCV cache → one slow run rebuilds it automatically |
+| Cache eviction | an idle week may drop the OpenCV/SDK caches → one slow run rebuilds them automatically |
 | MSYS2 package drift | shows up in the DLL baseline check, never silently |
-| robocopy exit codes / PS 5.1 | n/a now — the flow is CI-only; scripts still avoid pwsh-only syntax for local runs |
+| robocopy exit codes | 0–7 are success — handled by the scripts; don't "fix" |
 
 ## 6. Open items after bring-up
 
-- [ ] `pylon-windows` release created with `pylonSDK.zip` (private repo)
-- [ ] First workflow_dispatch run green (records sha, builds OpenCV,
-      produces exe + zip artifacts)
-- [ ] `baseline-dlls.txt` committed
+- [x] `pylon-windows` release created with the pylon installer
+      (`Basler.pylon.26.08.1.exe`, 2026-12-23)
+- [ ] First workflow_dispatch run green (records the installer sha,
+      unpacks the SDK, builds OpenCV, produces exe + zip artifacts)
+- [ ] `baseline-dlls.txt` committed after that run
 - [ ] Setup .exe smoke-tested on a clean Windows machine (install →
       run → uninstall leaves nothing behind)
-- [ ] First dual-OS tag release (`1.1.0`) verified
+- [ ] First dual-OS tag release verified
