@@ -96,9 +96,10 @@ jobs:
 
       - name: Restore the unpacked pylon SDK
         # Keyed on the installer's recorded sha — the unpack below runs
-        # only once per installer version.
+        # only once per installer version. Split restore/save so the
+        # expensive unpack survives later-step failures too.
         id: pylonsdk-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             C:\pylonSDK
@@ -242,9 +243,18 @@ jobs:
           Get-ChildItem C:\pylonSDK -Recurse -Filter *.lib | Where-Object Name -imatch '^PylonUtility' | Select-Object -First 1 | Copy-Item -Destination C:\opencv\pylon-compat\pylonutility.lib
           Write-Host 'pylon SDK ready at C:\pylonSDK (+ pylon-compat libs)'
 
+      - name: Save the unpacked pylon SDK
+        if: always() && steps.pylonsdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            C:\pylonSDK
+            C:\opencv\pylon-compat
+          key: pylonsdk-${{ steps.pins.outputs.pylonsha }}
+
       - name: Restore the built OpenCV install tree
         id: opencv-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: C:\opencv\build\install
           key: ${{ steps.pins.outputs.opencvcache }}
@@ -254,6 +264,8 @@ jobs:
         shell: msys2 {0}
         run: |
           set -e
+          # the msys2 shell does NOT start in the workspace
+          cd "$GITHUB_WORKSPACE"
           pins() { grep -E "^$1=" build-windows/pins-win.env | head -1 | cut -d= -f2-; }
           mkdir -p /c/opencv/src
           cd /c/opencv/src
@@ -277,6 +289,13 @@ jobs:
           cmake --build C:/opencv/build --parallel
           cmake --install C:/opencv/build
           ls C:/opencv/build/install
+
+      - name: Save the built OpenCV install tree
+        if: always() && steps.opencv-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: C:\opencv\build\install
+          key: ${{ steps.pins.outputs.opencvcache }}
 
       - name: Make the app icon for the installer
         shell: pwsh
