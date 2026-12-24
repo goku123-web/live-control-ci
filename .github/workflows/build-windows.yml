@@ -11,6 +11,7 @@
 # same Release as the .deb.
 # gokul@medprimetech.com / goku123-web
 # Medprime@123
+# videos/live-control_window_linux
 #
 # Don't use windows-latest: the runner's preinstalled software is part
 # of the environment — keep the image pinned.
